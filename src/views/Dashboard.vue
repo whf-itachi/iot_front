@@ -86,7 +86,8 @@ const stats = ref({ totalDevices: 0, onlineDevices: 0, offlineDevices: 0 })
 const bladeStats = ref({ totalCount: 0, todayCount: 0, avgDuration: 0, durationCount: 0 })
 const alarms = ref([])
 const deviceMap = ref({})
-const rawRows = ref([])
+const qualificationData = ref({ pass: 0, total: 0 })
+const trendBuckets = ref({ day: [], week: [], month: [] })
 const trendMode = ref('day')
 const chartEl = ref(null)
 let chartInstance = null
@@ -105,13 +106,11 @@ const avgDurationText = computed(() => {
   return (minutes / 60).toFixed(1)
 })
 
-// 合格率：基于平面度统计，加工后平面度 after_flatness <= 0.5 视为合格
+// 合格率：基于平面度统计（后端 SQL 聚合），加工后平面度 after_flatness <= 0.5 视为合格
 const qualification = computed(() => {
-  const rows = rawRows.value
-  const judged = rows.filter(r => r.after_flatness != null)
-  const pass = judged.filter(r => r.after_flatness <= 0.5).length
-  const rate = judged.length ? ((pass / judged.length) * 100).toFixed(1) : '0.0'
-  return { rate, pass, total: judged.length }
+  const { pass, total } = qualificationData.value
+  const rate = total ? ((pass / total) * 100).toFixed(1) : '0.0'
+  return { rate, pass, total }
 })
 
 const trendTitle = computed(() => ({
@@ -120,60 +119,7 @@ const trendTitle = computed(() => ({
   month: '每月加工叶片统计'
 }[trendMode.value]))
 
-const trendData = computed(() => {
-  const rows = rawRows.value
-  if (!rows.length) return []
-  const now = new Date()
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const DAY = 86400000
-  const pad = n => String(n).padStart(2, '0')
-
-  if (trendMode.value === 'day') {
-    const arr = []
-    for (let i = 13; i >= 0; i--) {
-      const s = startOfToday - i * DAY
-      const e = s + DAY
-      const count = rows.reduce((a, r) => {
-        const t = r.event_time || r.process_start_time
-        return (t && t >= s && t < e) ? a + 1 : a
-      }, 0)
-      const d = new Date(s)
-      arr.push({ label: `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, count })
-    }
-    return arr
-  }
-
-  if (trendMode.value === 'week') {
-    const dow = (now.getDay() + 6) % 7
-    const thisWeekStart = startOfToday - dow * DAY
-    const arr = []
-    for (let i = 11; i >= 0; i--) {
-      const s = thisWeekStart - i * 7 * DAY
-      const e = s + 7 * DAY
-      const count = rows.reduce((a, r) => {
-        const t = r.event_time || r.process_start_time
-        return (t && t >= s && t < e) ? a + 1 : a
-      }, 0)
-      const d = new Date(s)
-      arr.push({ label: `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, count })
-    }
-    return arr
-  }
-
-  const arr = []
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
-    const e = new Date(now.getFullYear(), now.getMonth() - i + 1, 1)
-    const ms = d.getTime()
-    const me = e.getTime()
-    const count = rows.reduce((a, r) => {
-      const t = r.event_time || r.process_start_time
-      return (t && t >= ms && t < me) ? a + 1 : a
-    }, 0)
-    arr.push({ label: `${d.getFullYear()}-${pad(d.getMonth() + 1)}`, count })
-  }
-  return arr
-})
+const trendData = computed(() => trendBuckets.value[trendMode.value] || [])
 
 onMounted(async () => {
   if (!auth.roleLoaded) {
@@ -210,28 +156,19 @@ async function fetchDeviceStats() {
 
 async function fetchBladeStats() {
   try {
-    const res = await api.get('/iot/statistics/flatness')
+    // 计数、均值、合格数、趋势分桶全部由后端 SQL 聚合，避免拉取全部加工记录
+    const res = await api.get('/iot/statistics/flatness/summary')
     if (!res.data.success) return
-    const rows = res.data.results || []
-    const now = new Date()
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-    const endOfToday = startOfToday + 86400000
-
-    bladeStats.value.totalCount = rows.length
-    bladeStats.value.todayCount = rows.filter(r => {
-      const t = r.event_time || r.process_start_time
-      return t && t >= startOfToday && t < endOfToday
-    }).length
-
-    let durSum = 0
-    let durCount = 0
-    rows.forEach(r => {
-      if (r.total_duration != null) { durSum += r.total_duration; durCount++ }
-    })
-    bladeStats.value.avgDuration = durCount ? durSum / durCount : 0
-    bladeStats.value.durationCount = durCount
-
-    rawRows.value = rows
+    const data = res.data
+    bladeStats.value.totalCount = data.total ?? 0
+    bladeStats.value.todayCount = data.today_count || 0
+    bladeStats.value.avgDuration = data.avg_duration || 0
+    bladeStats.value.durationCount = data.duration_count || 0
+    qualificationData.value = {
+      pass: data.qualified_count || 0,
+      total: data.judged_count || 0
+    }
+    trendBuckets.value = data.trend || { day: [], week: [], month: [] }
   } catch (e) { /* 忽略 */ }
 }
 

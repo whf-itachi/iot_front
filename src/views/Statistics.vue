@@ -101,7 +101,8 @@ import api from '../api'
 const stats = ref([])
 const loading = ref(true)
 const pageSize = ref(20)
-const windowStart = ref(0)
+const offsetFromNewest = ref(0)
+const totalCount = ref(0)
 
 // 过滤条件与设备名下拉选项
 const productOptions = ['IMM', 'DMM', 'HRS', 'IMF', 'PGC']
@@ -113,7 +114,7 @@ const depthTimeRef = ref(null)
 let compareChart = null
 let depthTimeChart = null
 
-// 按时间正序：左边更早，右边更晚
+// 后端按时间倒序分页返回当前窗口，本地按时间正序展示：左边更早，右边更晚
 const sorted = computed(() =>
   [...stats.value].sort((a, b) => {
     const ta = a.process_start_time || a.event_time || 0
@@ -121,29 +122,38 @@ const sorted = computed(() =>
     return ta - tb
   })
 )
-const totalCount = computed(() => sorted.value.length)
 const step = computed(() => Math.floor(pageSize.value / 2))
-const windowEnd = computed(() => Math.min(windowStart.value + pageSize.value, totalCount.value))
-const windowData = computed(() => sorted.value.slice(windowStart.value, windowEnd.value))
-const canGoLeft = computed(() => windowStart.value > 0)
-const canGoRight = computed(() => windowEnd.value < totalCount.value)
+const maxOffset = computed(() => Math.max(0, totalCount.value - pageSize.value))
+const windowEnd = computed(() => Math.max(0, totalCount.value - offsetFromNewest.value))
+const windowStart = computed(() => Math.max(0, windowEnd.value - stats.value.length))
+const windowData = computed(() => sorted.value)
+const canGoLeft = computed(() => offsetFromNewest.value < maxOffset.value)
+const canGoRight = computed(() => offsetFromNewest.value > 0)
 
 function slideLeft() {
-  windowStart.value = Math.max(0, windowStart.value - step.value)
+  const next = Math.min(maxOffset.value, offsetFromNewest.value + step.value)
+  if (next === offsetFromNewest.value) return
+  offsetFromNewest.value = next
+  fetchStats()
 }
 function slideRight() {
-  const s = Math.min(step.value, totalCount.value - windowEnd.value)
-  if (s > 0) windowStart.value += s
+  const next = Math.max(0, offsetFromNewest.value - step.value)
+  if (next === offsetFromNewest.value) return
+  offsetFromNewest.value = next
+  fetchStats()
 }
 function onPageSizeSelect() {
-  const curEnd = windowEnd.value  // 保持窗口右边界不动
-  windowStart.value = Math.max(0, curEnd - pageSize.value)
+  // 保持窗口右边界不变，并确保 offset 不超出新的最大偏移
+  const curEnd = windowEnd.value
+  offsetFromNewest.value = Math.max(0, totalCount.value - curEnd)
+  offsetFromNewest.value = Math.min(offsetFromNewest.value, Math.max(0, totalCount.value - pageSize.value))
+  fetchStats()
 }
 
 // 跳转到最新
 function goLatest() {
-  windowStart.value = Math.max(0, totalCount.value - pageSize.value)
-  renderCharts()
+  offsetFromNewest.value = 0
+  fetchStats()
 }
 
 onMounted(async () => {
@@ -164,30 +174,38 @@ async function fetchDeviceNames() {
 // 切换产品：重置设备为「全部设备」，重新拉取设备列表并刷新统计
 function onProductChange() {
   filters.value.deviceName = ''
-  windowStart.value = 0
+  offsetFromNewest.value = 0
   fetchDeviceNames()
   fetchStats()
 }
 
-// 按当前过滤条件拉取统计结果
+// 按当前过滤条件拉取统计结果（服务端分页，只取当前窗口）
 async function fetchStats() {
   loading.value = true
   try {
-    const params = {}
+    const params = { offset: offsetFromNewest.value, limit: pageSize.value }
     if (filters.value.product) params.product = filters.value.product
     if (filters.value.deviceName) params.device_name = filters.value.deviceName
     const bladeName = filters.value.bladeName?.trim()
     if (bladeName) params.blade_name = bladeName
     const res = await api.get('/iot/statistics/flatness', { params })
-    if (res.data.success) stats.value = res.data.results || []
-  } catch (e) { /* ignore */ }
+    if (res.data.success) {
+      stats.value = res.data.results || []
+      totalCount.value = res.data.total || 0
+    } else {
+      stats.value = []
+      totalCount.value = 0
+    }
+  } catch (e) {
+    stats.value = []
+    totalCount.value = 0
+  }
   loading.value = false
-  goLatest()
 }
 
 // 应用过滤条件（设备下拉变更时触发）
 function applyFilter() {
-  windowStart.value = 0
+  offsetFromNewest.value = 0
   fetchStats()
 }
 

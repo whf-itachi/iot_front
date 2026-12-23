@@ -77,6 +77,13 @@
           </tr>
         </tbody>
       </table>
+      <Pagination
+        :total="total"
+        :model-value="pageNo"
+        :page-size="pageSize"
+        @update:model-value="onPageChange"
+        @update:page-size="onPageSizeChange"
+      />
     </div>
   </div>
 </template>
@@ -85,6 +92,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../api'
+import Pagination from '../components/Pagination.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -99,6 +107,9 @@ const loading = ref(false)
 const error = ref('')
 const records = ref([])
 const stats = ref(null)
+const pageNo = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 
 function toDateStr(d) {
   const y = d.getFullYear()
@@ -140,7 +151,7 @@ const statCards = computed(() => {
   ]
 })
 
-async function onSearch() {
+async function fetchDetail() {
   error.value = ''
   loading.value = true
   try {
@@ -149,23 +160,44 @@ async function onSearch() {
       start_time: startTime.value,
       end_time: endTime.value,
       blade_name: bladeName.value || '',
+      page: pageNo.value,
+      page_size: pageSize.value,
     }
     const res = await api.get('/iot/statistics/device-detail', { params })
     if (res.data && res.data.success) {
       records.value = res.data.records || []
       stats.value = res.data.statistics || null
+      total.value = res.data.total ?? 0
     } else {
       records.value = []
       stats.value = null
+      total.value = 0
       error.value = res.data?.message || '查询失败'
     }
   } catch (e) {
     records.value = []
     stats.value = null
+    total.value = 0
     error.value = '加载失败: ' + (e.response?.data?.message || e.message || '网络错误')
   } finally {
     loading.value = false
   }
+}
+
+function onSearch() {
+  pageNo.value = 1
+  fetchDetail()
+}
+
+function onPageChange(p) {
+  pageNo.value = p
+  fetchDetail()
+}
+
+function onPageSizeChange(size) {
+  pageSize.value = size
+  pageNo.value = 1
+  fetchDetail()
 }
 
 function goBack() {
