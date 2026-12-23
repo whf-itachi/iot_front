@@ -174,12 +174,10 @@
 
 <script setup>
 import { ref, watch, computed, onMounted } from 'vue'
-import { useAuthStore } from '../stores/auth'
 import api from '../api'
 import Pagination from '../components/Pagination.vue'
 
 const MILLISECOND_THRESHOLD = 1e12
-const auth = useAuthStore()
 
 const devices = ref([])
 const selectedDevice = ref(null)
@@ -258,23 +256,10 @@ watch(showBatchDialog, (v) => { if (v) initBatchDates() })
 onMounted(async () => {
   loadingDevices.value = true
   try {
-    if (!auth.roleLoaded) {
-      await new Promise(resolve => {
-        const timer = setInterval(() => { if (auth.roleLoaded) { clearInterval(timer); resolve() } }, 100)
-        setTimeout(() => { clearInterval(timer); resolve() }, 3000)
-      })
-    }
     const res = await api.get('/iot/admin/device/withBladeData', { params: { dataType: 'processLog' } })
     if (res.data.success) {
-      const all = res.data.result || []
-      if (!auth.isSuperAdmin) {
-        const idsRes = await api.get('/iot/admin/device/myDeviceIds', { params: { username: auth.user?.username } })
-        const ids = new Set(idsRes.data.result || [])
-        devices.value = all.filter(d => ids.has(d.id))
-      } else {
-        devices.value = all
-      }
-      // 默认选中第一台设备
+      // 设备可见范围由后端按 Token 身份过滤
+      devices.value = res.data.result || []
       if (devices.value.length) await selectDevice(devices.value[0])
     }
   } catch (e) { /* ignore */ }

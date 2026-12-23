@@ -49,7 +49,7 @@ async function handleChangePwd() {
   if (newPwd.value !== confirmPwd.value) { pwdMsg.value = '两次密码不一致'; return }
   pwdLoading.value = true
   try {
-    const res = await api.put('/sys/user/changePassword', { username: auth.user?.username, password: oldPwd.value, newpassword: newPwd.value })
+    const res = await api.put('/sys/user/changePassword', { password: oldPwd.value, newpassword: newPwd.value })
     if (res.data.success) { pwdMsg.value = '密码修改成功'; pwdOk.value = true; setTimeout(() => { showPwdModal.value = false; pwdMsg.value = '' }, 1000) }
     else { pwdMsg.value = res.data.message || '修改失败' }
   } catch (e) { pwdMsg.value = '修改失败，请检查原密码' }

@@ -141,7 +141,7 @@ async function handleChangePwd() {
 
   pwdLoading.value = true
   try {
-    const payload = { username: curName, newusername: newName }
+    const payload = { newusername: newName }
     if (wantPwd) { payload.password = oldPwd.value; payload.newpassword = newPwd.value }
     const res = await api.put('/sys/user/changePassword', payload)
     if (res.data.success) {

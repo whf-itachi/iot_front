@@ -195,18 +195,16 @@ onMounted(async () => {
 
 async function fetchDeviceStats() {
   try {
-    const idsRes = await api.get('/iot/admin/device/myDeviceIds', { params: { username: auth.user?.username } })
-    if (!idsRes.data.success) return
-    const ids = idsRes.data.result || []
+    // 设备列表由后端按当前登录用户可见范围过滤
     const listRes = await api.get('/iot/admin/device/list?pageNo=1&pageSize=500')
     const all = listRes.data.result?.records || []
-    const mine = all.filter(d => ids.includes(d.id))
+    const total = listRes.data.result?.total ?? all.length
     stats.value = {
-      totalDevices: ids.length,
-      onlineDevices: mine.filter(d => d.stateValue === 'online').length,
-      offlineDevices: mine.filter(d => d.stateValue !== 'online').length
+      totalDevices: total,
+      onlineDevices: all.filter(d => d.stateValue === 'online').length,
+      offlineDevices: all.filter(d => d.stateValue !== 'online').length
     }
-    mine.forEach(d => { deviceMap.value[String(d.id)] = d.name || d.id })
+    all.forEach(d => { deviceMap.value[String(d.id)] = d.name || d.id })
   } catch (e) { /* 忽略 */ }
 }
 

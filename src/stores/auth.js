@@ -6,7 +6,6 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref(JSON.parse(localStorage.getItem('user') || 'null'))
   const token = ref(localStorage.getItem('token') || '')
   const role = ref(localStorage.getItem('role') || 'employee')
-  const myDeviceIds = ref([])
 
   const isLoggedIn = computed(() => !!token.value)
   const isSuperAdmin = computed(() => role.value === 'superadmin')
@@ -35,14 +34,6 @@ export const useAuthStore = defineStore('auth', () => {
     roleLoaded.value = true
   }
   if (token.value) loadRole()
-
-  async function loadMyDeviceIds() {
-    if (!token.value || !user.value?.username) return
-    try {
-      const res = await api.get('/iot/admin/device/myDeviceIds', { params: { username: user.value.username } })
-      if (res.data.success) myDeviceIds.value = res.data.result || []
-    } catch (e) { myDeviceIds.value = [] }
-  }
 
   async function login(username, password) {
     const res = await api.post('/sys/login', { username, password })
@@ -96,5 +87,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, token, role, roleLoaded, myDeviceIds, isLoggedIn, isSuperAdmin, isOperateAdmin, isAdmin, canManageTenants, canManageUsers, canAddUser, canManageRoles, canManageAdmins, loadRole, loadMyDeviceIds, login, logout, updateSession }
+  return { user, token, role, roleLoaded, isLoggedIn, isSuperAdmin, isOperateAdmin, isAdmin, canManageTenants, canManageUsers, canAddUser, canManageRoles, canManageAdmins, loadRole, login, logout, updateSession }
 })

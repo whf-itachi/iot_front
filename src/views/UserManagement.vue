@@ -551,13 +551,12 @@ function parentName(u) {
 async function manageDevices(u) {
   bindUser.value = u; loadingDevices.value = true; bindMsg.value = ''; selectedDeviceIds.value = []
   try {
-    const [myIdsRes, targetIdsRes, listRes, bindingsRes] = await Promise.all([
-      api.get('/iot/admin/device/myDeviceIds', { params: { username: auth.user?.username, targetUsername: u.username } }),
+    // 设备列表已由后端按当前登录用户可见范围过滤，无需前端再按 myDeviceIds 过滤
+    const [targetIdsRes, listRes, bindingsRes] = await Promise.all([
       api.get(`/iot/admin/device/userDeviceIds/${u.id}`),
       api.get('/iot/admin/device/list?pageNo=1&pageSize=500'),
       api.get('/iot/admin/device/allBindings')
     ])
-    const myPool = new Set(myIdsRes.data.result || [])
     const targetBound = new Set(targetIdsRes.data.result || [])
     const all = listRes.data.result?.records || []
     const bindingMap = {}
@@ -566,9 +565,8 @@ async function manageDevices(u) {
       if (!bindingMap[did]) bindingMap[did] = []
       bindingMap[did].push(b.realname || b.username)
     })
-    const visible = all.filter(d => myPool.has(d.id))
-    allDevices.value = visible.map(d => ({ ...d, _bound: targetBound.has(d.id), _boundUsers: bindingMap[d.id] || [] }))
-    selectedDeviceIds.value = visible.filter(d => targetBound.has(d.id)).map(d => d.id)
+    allDevices.value = all.map(d => ({ ...d, _bound: targetBound.has(d.id), _boundUsers: bindingMap[d.id] || [] }))
+    selectedDeviceIds.value = all.filter(d => targetBound.has(d.id)).map(d => d.id)
   } catch (e) { bindMsg.value = '加载失败: ' + (e.message || '') }
   loadingDevices.value = false
 }

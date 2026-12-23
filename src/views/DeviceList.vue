@@ -77,12 +77,10 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAuthStore } from '../stores/auth'
 import api from '../api'
 
 const route = useRoute()
 const router = useRouter()
-const auth = useAuthStore()
 
 const devices = ref([])
 const total = ref(0)
@@ -92,7 +90,6 @@ const keyword = ref('')
 const currentFilter = ref('')
 const loading = ref(false)
 const error = ref('')
-const myIds = ref([])
 
 const SEARCH_DEBOUNCE_MS = 300
 
@@ -108,52 +105,20 @@ let searchTimer = null
 function statusClass(state) { return state === 'online' ? 'online' : state === 'disabled' ? 'disabled' : 'offline' }
 function formatTime(ts) { if (!ts) return '-'; return new Date(ts).toLocaleString('zh-CN') }
 
-async function loadMyDeviceIds() {
-  try {
-    const res = await api.get('/iot/admin/device/myDeviceIds', { params: { username: auth.user?.username } })
-    if (res.data && res.data.success) {
-      myIds.value = res.data.result || []
-    }
-  } catch (e) {
-    myIds.value = []
-  }
-}
-
 async function fetchDevices() {
   error.value = ''
   loading.value = true
   try {
-    if (!auth.isSuperAdmin && !myIds.value.length) {
-      // 还没加载完或无权限设备
-      await loadMyDeviceIds()
-    }
-    const ps = auth.isSuperAdmin ? pageSize.value : 500
-    const pn = auth.isSuperAdmin ? page.value : 1
-    const apiParams = { pageNo: pn, pageSize: ps }
-    // 将过滤条件传给后端（QueryGenerator 自动构建 WHERE 条件，支持分页过滤）
+    const apiParams = { pageNo: page.value, pageSize: pageSize.value }
+    // 设备可见范围由后端按 Token 身份过滤并分页，前端不再额外按设备ID过滤
     if (currentFilter.value === 'online') apiParams.stateValue = 'online'
     else if (currentFilter.value === 'offline') apiParams.stateValue = 'offline'
     else if (currentFilter.value === 'disabled') apiParams.stateValue = 'notActive'
     if (keyword.value) apiParams.name = keyword.value
     const res = await api.get('/iot/admin/device/list', { params: apiParams })
-    let allDevices = res.data.result?.records || []
-
-    if (!auth.isSuperAdmin) {
-      const idSet = new Set(myIds.value)
-      allDevices = allDevices.filter(d => idSet.has(d.id))
-    }
-    if (currentFilter.value === 'online') allDevices = allDevices.filter(d => d.stateValue === 'online')
-    else if (currentFilter.value === 'offline') allDevices = allDevices.filter(d => d.stateValue === 'offline')
-    else if (currentFilter.value === 'disabled') allDevices = allDevices.filter(d => d.stateValue === 'notActive')
-    if (keyword.value) {
-      const kw = keyword.value.toLowerCase()
-      allDevices = allDevices.filter(d => (d.name || '').toLowerCase().includes(kw) || (d.productName || '').toLowerCase().includes(kw))
-    }
-
-    total.value = auth.isSuperAdmin ? (res.data.result?.total || 0) : allDevices.length
-    const start = (page.value - 1) * pageSize.value
-    const pageData = auth.isSuperAdmin ? allDevices : allDevices.slice(start, start + pageSize.value)
-    devices.value = pageData.map(d => ({ ...d, state: d.stateText, describe: d.description, registryTime: d.registryTime || d.createTimeJetlinks }))
+    const records = res.data.result?.records || []
+    total.value = res.data.result?.total || 0
+    devices.value = records.map(d => ({ ...d, state: d.stateText, describe: d.description, registryTime: d.registryTime || d.createTimeJetlinks }))
   } catch (e) {
     console.error('fetchDevices failed', e)
     error.value = '加载失败: ' + (e.response?.data?.message || e.message || '网络错误')
@@ -184,16 +149,8 @@ function goDetail(d) {
   router.push({ path: `/devices/${d.id}`, query: d.name ? { name: d.name } : {} })
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (route.query.status) currentFilter.value = route.query.status
-  // 等角色加载完
-  if (!auth.roleLoaded) {
-    await new Promise(resolve => {
-      const timer = setInterval(() => { if (auth.roleLoaded) { clearInterval(timer); resolve() } }, 100)
-      setTimeout(() => { clearInterval(timer); resolve() }, 3000)
-    })
-  }
-  await loadMyDeviceIds()
   fetchDevices()
 })
 </script>
