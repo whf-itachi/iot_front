@@ -124,6 +124,9 @@ export async function exportPagedSectionPdf({
   doc.save(filename)
 }
 
+// A4 纵向 PDF 版心尺寸（mm），离屏分页计算与导出共用
+export const PDF_LAYOUT = { width: 210, height: 297, margin: 8, contentW: 194, contentH: 281 }
+
 // 报表中心：每个 .pdf-section 作为不可分割整体分页导出
 export async function exportSectionsPdf({
   pageSelector = '.report-page',
@@ -153,22 +156,41 @@ export async function exportSectionsPdf({
     const mbPx = parseFloat(getComputedStyle(sec).marginBottom) || 0
     const mbMm = (mbPx / (sec.offsetWidth || 1)) * contentW
 
-    // 单个分节本身高于整页时等比缩小铺满高度，避免被截断
+    // 单个分节高于整页时不再整体等比缩小居中，改为按内容宽度纵向切片跨页输出
     if (hMm > contentH) {
-      if (y !== margin) {
-        doc.addPage()
-        y = margin
+      const img = await loadImage(canvas.toDataURL('image/png'))
+      const pxPerMm = img.naturalWidth / contentW
+      let srcY = 0
+      while (srcY < img.naturalHeight) {
+        const space = margin + contentH - y
+        if (space < 12) {
+          doc.addPage()
+          y = margin
+          continue
+        }
+        const restH = img.naturalHeight - srcY
+        let sliceH = Math.min(restH, Math.max(1, Math.floor(space * pxPerMm)))
+        if (restH - sliceH <= 2) sliceH = restH // 避免最后多出一行像素的空白页
+        const sliceMm = sliceH / pxPerMm
+        const c = document.createElement('canvas')
+        c.width = img.naturalWidth
+        c.height = sliceH
+        const ctx = c.getContext('2d')
+        ctx.fillStyle = backgroundColor || '#ffffff'
+        ctx.fillRect(0, 0, c.width, c.height)
+        ctx.drawImage(img, 0, srcY, img.naturalWidth, sliceH, 0, 0, img.naturalWidth, sliceH)
+        doc.addImage(c.toDataURL('image/png'), 'PNG', margin, y, contentW, sliceMm)
+        y += sliceMm
+        srcY += sliceH
+        if (srcY < img.naturalHeight) {
+          doc.addPage()
+          y = margin
+        }
       }
-      const s = contentH / hMm
-      const w = contentW * s
-      doc.addImage(canvas.toDataURL('image/png'), 'PNG', margin + (contentW - w) / 2, y, w, contentH)
-      y = margin + contentH + mbMm
-      if (y > margin + contentH) {
-        doc.addPage()
-        y = margin
-      }
+      y += mbMm
       continue
     }
+
     if (y + hMm > margin + contentH) {
       doc.addPage()
       y = margin

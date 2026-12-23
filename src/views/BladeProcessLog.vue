@@ -56,7 +56,7 @@
           </div>
           <div class="tool-group">
             <button class="tool-btn" type="button" @click="handlePrint">🖨 打印</button>
-            <button class="tool-btn" type="button" @click="handleExportPDF">📄 PDF</button>
+            <button class="tool-btn" type="button" @click="handleExportPDF" :disabled="exporting">📄 PDF</button>
             <button class="tool-btn" type="button" @click="handleExportExcel">📊 Excel</button>
           </div>
         </div>
@@ -112,6 +112,93 @@
             </table>
           </div>
         </div>
+
+        <!-- 离屏 PDF 导出区：白色浅色主题，样式与报表中心 PDF 保持一致 -->
+        <div class="report-wrapper pdf-light pdf-offscreen" aria-hidden="true">
+          <div class="report-page" id="process-log-pdf-page">
+            <section class="pdf-section">
+              <div class="pdf-doc-title">叶片加工日志</div>
+              <div class="pdf-doc-sub">叶片 ID：{{ currentLog.blade_id || '-' }} ｜ 设备：{{ selectedBlade?.device_name || '-' }} ｜ 上报时间：{{ formatDateTime(currentLog._timestamp) }}</div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">一、基本信息</h3>
+              <div class="chart-card">
+                <table class="data-table pdf-kv-table">
+                  <tbody>
+                    <tr><td>操作员</td><td>{{ currentLog.operator || '-' }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>工厂</td><td>{{ currentLog.factory || '-' }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>设备</td><td>{{ currentLog.device_type_code || currentLog._deviceName || '-' }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>加工开始时间</td><td>{{ formatDateTime(currentLog.process_start_time) }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>加工结束时间</td><td>{{ formatDateTime(currentLog.process_end_time) }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>总时长</td><td>{{ formatNumber(currentLog.total_duration, 1) }}</td><td class="pdf-kv-unit">Min</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">二、扫描结果</h3>
+              <div class="chart-card">
+                <table class="data-table pdf-kv-table">
+                  <tbody>
+                    <tr><td>扫描结果</td><td :class="currentLog.scan_result === 'Success' ? 'c-ok' : 'c-fail'">{{ currentLog.scan_result || '-' }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>螺栓孔最高点</td><td>{{ formatNumber(currentLog.bolt_sleeve_max, 3) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>螺栓孔最低点</td><td>{{ formatNumber(currentLog.bolt_sleeve_min, 3) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>Pitch 角度</td><td>{{ formatNumber(currentLog.pitch_angle, 3) }}</td><td class="pdf-kv-unit">°</td></tr>
+                    <tr><td>Yaw 角度</td><td>{{ formatNumber(currentLog.yaw_angle, 3) }}</td><td class="pdf-kv-unit">°</td></tr>
+                    <tr><td>BCD 预估直径</td><td>{{ formatNumber(currentLog.bcd_estimate, 3) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>加工前平面度</td><td>{{ formatNumber(currentLog.before_flatness, 3) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">三、铣磨结果</h3>
+              <div class="chart-card">
+                <table class="data-table pdf-kv-table">
+                  <tbody>
+                    <tr><td>铣磨深度</td><td>{{ formatNumber(currentLog.mill_depth, 1) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>铣磨圈数</td><td>{{ currentLog.mill_cycles != null ? currentLog.mill_cycles : '-' }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>最终结果</td><td :class="currentLog.mill_result === 'Success' ? 'c-ok' : 'c-fail'">{{ currentLog.mill_result || '-' }}</td><td class="pdf-kv-unit"></td></tr>
+                    <tr><td>加工后平面度</td><td>{{ formatNumber(currentLog.after_flatness, 3) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">四、Process Time</h3>
+              <div class="chart-card">
+                <table class="data-table pdf-kv-table">
+                  <tbody>
+                    <tr><td>调平和支撑耗时</td><td>{{ formatNumber(currentLog.adjust_leg_time, 0) }}</td><td class="pdf-kv-unit">s</td></tr>
+                    <tr><td>激光调整耗时</td><td>{{ formatNumber(currentLog.laser_adjust_time, 0) }}</td><td class="pdf-kv-unit">s</td></tr>
+                    <tr><td>粗扫耗时</td><td>{{ formatNumber(currentLog.rough_scan_time, 0) }}</td><td class="pdf-kv-unit">s</td></tr>
+                    <tr><td>精扫耗时</td><td>{{ formatNumber(currentLog.fine_scan_time, 0) }}</td><td class="pdf-kv-unit">s</td></tr>
+                    <tr><td>铣磨耗时</td><td>{{ formatNumber(currentLog.mill_time, 1) }}</td><td class="pdf-kv-unit">Min</td></tr>
+                    <tr><td>扫描报告耗时</td><td>{{ formatNumber(currentLog.scan_report_time, 0) }}</td><td class="pdf-kv-unit">s</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">五、铣磨功率</h3>
+              <div class="chart-card">
+                <table class="data-table pdf-kv-table">
+                  <tbody>
+                    <tr><td>上部单元平均功率</td><td>{{ formatNumber(currentLog.upper_avg_power, 2) }}</td><td class="pdf-kv-unit">%</td></tr>
+                    <tr><td>上部单元最大功率</td><td>{{ formatNumber(currentLog.upper_max_power, 2) }}</td><td class="pdf-kv-unit">%</td></tr>
+                    <tr><td>下部单元平均功率</td><td>{{ formatNumber(currentLog.lower_avg_power, 2) }}</td><td class="pdf-kv-unit">%</td></tr>
+                    <tr><td>下部单元最大功率</td><td>{{ formatNumber(currentLog.lower_max_power, 2) }}</td><td class="pdf-kv-unit">%</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
       </template>
     </template>
   </BladeExplorer>
@@ -137,7 +224,7 @@ import BatchDownloadDialog from '../components/BatchDownloadDialog.vue'
 import { useDeviceBlades } from '../composables/useDeviceBlades'
 import { formatDateTime, formatNumber } from '../utils/format'
 import { saveBlobResponse } from '../utils/download'
-import { printElement, exportPagedSectionPdf } from '../utils/reportExport'
+import { printElement, exportSectionsPdf } from '../utils/reportExport'
 import { getErrorMessage } from '../utils/error'
 import { toast } from '../utils/toast'
 
@@ -152,6 +239,7 @@ const currentLog = ref(null)
 const loadingDetail = ref(false)
 const detailError = ref('')
 const showBatchDialog = ref(false)
+const exporting = ref(false)
 
 onMounted(loadDevices)
 
@@ -198,14 +286,19 @@ function handlePrint() {
 }
 
 async function handleExportPDF() {
+  exporting.value = true
   try {
-    await exportPagedSectionPdf({
-      pageSelector: '.print-report .report-page',
-      items: ['.rp-title', '.rp-subtitle', '.rp-table'].map(selector => ({ selector })),
+    await exportSectionsPdf({
+      pageSelector: '#process-log-pdf-page',
+      sectionsSelector: '.pdf-section',
       filename: `加工日志_${selectedBlade.value?.blade_id || 'report'}.pdf`,
+      backgroundColor: '#ffffff',
+      scale: 2,
     })
   } catch (e) {
     toast.error('PDF 导出失败：' + getErrorMessage(e))
+  } finally {
+    exporting.value = false
   }
 }
 

@@ -54,7 +54,7 @@
             <button class="toggle-btn" type="button" :class="{ active: stage === 'after' }" @click="stage = 'after'" :disabled="!selectedBlade.after">加工后</button>
             <div class="tool-group">
               <button class="tool-btn" type="button" @click="handlePrint">🖨 打印</button>
-              <button class="tool-btn" type="button" @click="handleExportPDF">📄 PDF</button>
+              <button class="tool-btn" type="button" @click="handleExportPDF" :disabled="exporting">📄 PDF</button>
               <button class="tool-btn" type="button" @click="handleExportExcel">📊 Excel</button>
             </div>
           </div>
@@ -104,6 +104,56 @@
             </div>
           </div>
         </div>
+
+        <!-- 离屏 PDF 导出区：白色浅色主题，样式与报表中心 PDF 保持一致 -->
+        <div class="report-wrapper pdf-light pdf-offscreen" aria-hidden="true">
+          <div class="report-page" id="flatness-pdf-page">
+            <section class="pdf-section">
+              <div class="pdf-doc-title">平面度测量报表（{{ stage === 'before' ? '加工前' : '加工后' }}）</div>
+              <div class="pdf-doc-sub">叶片 ID：{{ currentData.blade_id || '-' }} ｜ 设备：{{ selectedBlade.device_name || '-' }} ｜ 测量时间：{{ formatDateTime(currentData.measure_time) }}</div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">一、统计数据</h3>
+              <div class="chart-card">
+                <table class="data-table pdf-kv-table">
+                  <tbody>
+                    <tr><td>最大值</td><td>{{ formatNumber(currentData.max_value, 2) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>最小值</td><td>{{ formatNumber(currentData.min_value, 2) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>峰峰值（P-V值）</td><td>{{ formatNumber(currentData.pv_value, 2) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                    <tr><td>RMS</td><td>{{ formatNumber(currentData.rms, 2) }}</td><td class="pdf-kv-unit">mm</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="pdf-section">
+              <h3 class="pdf-section-title">二、曲线图</h3>
+              <div class="chart-card">
+                <div v-if="hasChartData(currentData)" ref="pdfChartRef" class="chart-box"></div>
+                <div v-else class="chart-empty">无曲线数据</div>
+              </div>
+            </section>
+
+            <template v-for="(chunk, ci) in pdfMeasureChunks" :key="'measure-' + ci">
+              <section class="pdf-section">
+                <h3 class="pdf-section-title">三、测量数据{{ ci > 0 ? '（续）' : '' }}</h3>
+                <div class="chart-card">
+                  <table class="data-table">
+                    <thead><tr><th>#</th><th>孔角度 (°)</th><th>孔测量值 (mm)</th></tr></thead>
+                    <tbody>
+                      <tr v-for="row in chunk.rows" :key="row.index">
+                        <td>{{ row.index }}</td>
+                        <td>{{ formatNumber(row.angle, 4) }}</td>
+                        <td>{{ formatNumber(row.value, 4) }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </template>
+          </div>
+        </div>
       </template>
     </template>
   </BladeExplorer>
@@ -122,7 +172,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, watch, nextTick, onMounted } from 'vue'
 import api from '../api'
 import BladeExplorer from '../components/BladeExplorer.vue'
 import BatchDownloadDialog from '../components/BatchDownloadDialog.vue'
@@ -131,7 +181,7 @@ import { useEChart } from '../composables/useEChart'
 import { formatDateTime, formatNumber } from '../utils/format'
 import { saveBlobResponse } from '../utils/download'
 import { getChartTheme, withAlpha } from '../utils/chartTheme'
-import { printElement, exportPagedSectionPdf } from '../utils/reportExport'
+import { printElement, exportSectionsPdf, PDF_LAYOUT } from '../utils/reportExport'
 import { getErrorMessage } from '../utils/error'
 import { toast } from '../utils/toast'
 
@@ -147,7 +197,11 @@ const stage = ref('before')
 const currentData = ref(null)
 const loadingDetail = ref(false)
 const detailError = ref('')
+const exporting = ref(false)
 const chartRef = ref(null)
+const pdfChartRef = ref(null)
+// PDF 测量数据按页切片后的分段，导出前按实际渲染高度计算
+const pdfMeasureChunks = ref([])
 
 function hasChartData(item) {
   return item?.hole_angle?.length > 0 && item?.hole_value?.length > 0
@@ -156,12 +210,13 @@ function hasTableData(item) {
   return hasChartData(item)
 }
 
-function buildChartOption(item) {
-  const t = getChartTheme()
+function buildChartOption(item, light = false) {
+  const t = getChartTheme(light)
   const angles = item.hole_angle.map(v => Number(v))
   const values = item.hole_value.map(v => Number(v))
   return {
     backgroundColor: 'transparent',
+    animation: !light,
     tooltip: { show: false },
     grid: { left: 50, right: 30, top: 30, bottom: 50 },
     xAxis: {
@@ -196,9 +251,15 @@ function buildChartOption(item) {
   }
 }
 
-const { render: renderChart, getChart } = useEChart(chartRef, () => {
+const { render: renderChart } = useEChart(chartRef, () => {
   if (!currentData.value || !hasChartData(currentData.value)) return null
   return buildChartOption(currentData.value)
+})
+
+// 离屏 PDF 曲线图：浅色主题，白底导出
+const { render: renderPdfChart } = useEChart(pdfChartRef, () => {
+  if (!currentData.value || !hasChartData(currentData.value)) return null
+  return buildChartOption(currentData.value, true)
 })
 
 function updateCurrentData() {
@@ -274,24 +335,102 @@ function handlePrint() {
   }
 }
 
+// PDF 测量数据分页：按 A4 可用高度把数据行切分为多个同宽分节，续页自动重复标题与表头
+async function prepareMeasureChunks() {
+  pdfMeasureChunks.value = []
+  await nextTick()
+  const pageEl = document.querySelector('#flatness-pdf-page')
+  const angles = currentData.value?.hole_angle || []
+  const values = currentData.value?.hole_value || []
+  if (!pageEl || !angles.length) return
+
+  const { contentW, contentH } = PDF_LAYOUT
+  // 1) 统计已渲染的页头 / 统计表 / 曲线图分节占用的高度（与 exportSectionsPdf 同一换算口径）
+  let usedMm = 0
+  for (const sec of Array.from(pageEl.querySelectorAll('.pdf-section'))) {
+    if (!sec.offsetWidth) continue
+    usedMm += contentW * (sec.offsetHeight / sec.offsetWidth)
+    const mbPx = parseFloat(getComputedStyle(sec).marginBottom) || 0
+    usedMm += (mbPx / sec.offsetWidth) * contentW
+  }
+
+  // 2) 用隐藏探针测量“标题 + 卡片 + 表头”固定高度与单行数据高度
+  const probe = document.createElement('section')
+  probe.className = 'pdf-section'
+  probe.style.cssText = 'position:absolute; left:0; top:0; visibility:hidden; pointer-events:none;'
+  probe.style.width = (pageEl.clientWidth || 1150) + 'px'
+  probe.innerHTML = '<h3 class="pdf-section-title">三、测量数据（续）</h3>'
+    + '<div class="chart-card"><table class="data-table">'
+    + '<thead><tr><th>#</th><th>孔角度 (°)</th><th>孔测量值 (mm)</th></tr></thead>'
+    + `<tbody><tr><td>1</td><td>${formatNumber(angles[0], 4)}</td><td>${formatNumber(values[0], 4)}</td></tr></tbody>`
+    + '</table></div>'
+  pageEl.appendChild(probe)
+  const probeWidth = probe.offsetWidth || 1
+  const rowHeightPx = probe.querySelector('tbody tr')?.offsetHeight || 38
+  const overheadPx = Math.max(0, probe.offsetHeight - rowHeightPx)
+  pageEl.removeChild(probe)
+
+  const pxPerMm = probeWidth / contentW
+  const overheadMm = overheadPx / pxPerMm
+  const rowMm = rowHeightPx / pxPerMm
+  const capacityRows = (availableMm) => Math.max(0, Math.floor((availableMm - overheadMm - 2) / rowMm))
+
+  // 首页沿用曲线图后的剩余空间；放不下 3 行则不硬塞，直接另起一页
+  let firstCap = capacityRows(contentH - usedMm)
+  if (firstCap < 3) firstCap = 0
+  const pageCap = Math.max(1, capacityRows(contentH))
+
+  const chunks = []
+  let cursor = 0
+  if (firstCap > 0) {
+    const n = Math.min(firstCap, angles.length)
+    chunks.push({
+      rows: Array.from({ length: n }, (_, j) => ({ index: j + 1, angle: angles[j], value: values[j] })),
+    })
+    cursor = n
+  }
+  // 剩余数据按页均分，避免最后一页只剩零星几行，整份 PDF 更均衡
+  const rest = angles.length - cursor
+  const restPages = rest > 0 ? Math.ceil(rest / pageCap) : 0
+  const baseSize = restPages ? Math.floor(rest / restPages) : 0
+  const extra = restPages ? rest % restPages : 0
+  for (let p = 0; p < restPages; p++) {
+    const n = baseSize + (p < extra ? 1 : 0)
+    const start = cursor
+    chunks.push({
+      rows: Array.from({ length: n }, (_, j) => ({
+        index: start + j + 1,
+        angle: angles[start + j],
+        value: values[start + j],
+      })),
+    })
+    cursor += n
+  }
+  pdfMeasureChunks.value = chunks
+  await nextTick()
+}
+
 async function handleExportPDF() {
+  if (!currentData.value) return
+  exporting.value = true
   try {
-    const chart = getChart()
-    const items = [
-      { selector: '.rp-title' },
-      { selector: '.rp-subtitle' },
-      { selector: '.rp-table' },
-      { selector: '.chart-section .rp-section-inner' },
-      ...(chart ? [{ chart, backgroundColor: '#1a2332', pixelRatio: 3 }] : []),
-      { selector: '.data-section' },
-    ]
-    await exportPagedSectionPdf({
-      pageSelector: '.print-report .report-page',
-      items,
+    if (hasChartData(currentData.value)) {
+      await renderPdfChart()
+      await nextTick()
+      await nextTick()
+    }
+    await prepareMeasureChunks()
+    await exportSectionsPdf({
+      pageSelector: '#flatness-pdf-page',
+      sectionsSelector: '.pdf-section',
       filename: `平面度_${selectedBlade.value?.blade_id || 'report'}_${stage.value}.pdf`,
+      backgroundColor: '#ffffff',
+      scale: 2,
     })
   } catch (e) {
     toast.error('PDF 导出失败：' + getErrorMessage(e))
+  } finally {
+    exporting.value = false
   }
 }
 

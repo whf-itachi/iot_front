@@ -666,52 +666,5 @@ onMounted(async () => {
 
 .empty-state { text-align: center; padding: 80px 24px; color: var(--text-muted); font-size: 14px; }
 
-/* 离屏导出/打印区：复用页面布局类，仅补充文档标题与分节标题样式 */
-.pdf-doc-title { font-size: 24px; font-weight: 700; color: var(--text-primary); text-align: center; margin-bottom: 6px; }
-.pdf-doc-sub { color: var(--text-muted); font-size: 13px; text-align: center; margin-bottom: 22px; }
-.pdf-section { margin-bottom: 28px; }
-.pdf-section-title {
-  font-size: 17px; color: var(--text-primary); font-weight: 600; margin-bottom: 14px;
-  padding-left: 10px; border-left: 4px solid var(--color-primary);
-}
-
-/* 导出专用浅色主题：只作用于离屏导出区，屏幕页面仍保持深色主题。
-   注意：html2canvas 克隆 DOM 时不能可靠解析 CSS 变量覆盖，且表格 td 未设 color 会继承 body 的白色，
-   因此导出区所有文字颜色一律写死为具体深色，不依赖 var()。 */
-.pdf-light {
-  --bg-page: #ffffff;
-  --bg-card: #ffffff;
-  --bg-hover: #f1f5f9;
-  --bg-input: #f8fafc;
-  --text-primary: #0f172a;
-  --text-secondary: #1e293b;
-  --text-muted: #334155;
-  --text-placeholder: #475569;
-  --border-default: #e2e8f0;
-  --border-light: #f1f5f9;
-  --color-primary: #0891b2;
-  --color-success-text: #15803d;
-  --color-warning-text: #b45309;
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.08);
-  color: #0f172a; /* 兜底：未显式设色的元素（尤其表格 td）不再继承 body 白色 */
-}
-/* 导出区文字统一为黑色系：主文字近黑，辅助文字深灰（均保证白底清晰） */
-.pdf-light .pdf-doc-title,
-.pdf-light .pdf-section-title,
-.pdf-light .kpi-value,
-.pdf-light .chart-card h3 { color: #0f172a; }
-.pdf-light .pdf-doc-sub,
-.pdf-light .kpi-label,
-.pdf-light .kpi-unit,
-.pdf-light .alarm-meta,
-.pdf-light .c-muted { color: #334155; }
-.pdf-light .c-ok { color: #15803d; }
-.pdf-light .c-warn { color: #b45309; }
-/* 表格：表头/单元格文字写死深色，边框加深以便在白底上看清 */
-.pdf-light .data-table th,
-.pdf-light .data-table td {
-  color: #0f172a;
-  border-bottom: 1px solid #cbd5e1;
-}
-.pdf-light .data-table th { background: #f1f5f9; color: #0f172a; }
+/* 离屏导出区 .pdf-light / .pdf-doc-* / .pdf-section-* 公共样式见 assets/style.css */
 </style>
