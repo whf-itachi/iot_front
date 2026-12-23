@@ -1,18 +1,33 @@
 import axios from 'axios'
+import { API_BASE_URL, API_TIMEOUT } from '../config'
 
-// 开发环境 /api，生产环境 /iot/api（Vite build 时从 .env 读入）
-export const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api'
+export const API_BASE = API_BASE_URL
 
 const api = axios.create({
-  baseURL: API_BASE,
-  timeout: 30000
+  baseURL: API_BASE_URL,
+  timeout: API_TIMEOUT
 })
 
 // 专门用于 Refresh Token 请求，不走拦截器
 const refreshApi = axios.create({
-  baseURL: API_BASE,
-  timeout: 10000
+  baseURL: API_BASE_URL,
+  timeout: Math.min(API_TIMEOUT, 10000)
 })
+
+// ===== 会话同步钩子：由 auth store 注册，避免 api 与 store 循环依赖 =====
+let authHandlers = {}
+
+export function registerAuthHandlers(handlers = {}) {
+  authHandlers = { ...authHandlers, ...handlers }
+}
+
+function notifySessionRefreshed(payload) {
+  authHandlers.onSessionRefreshed?.(payload)
+}
+
+function notifySessionCleared() {
+  authHandlers.onSessionCleared?.()
+}
 
 // ===== 请求拦截：自动带 Access Token =====
 api.interceptors.request.use(config => {
@@ -79,12 +94,18 @@ api.interceptors.response.use(
         headers: { 'X-Refresh-Token': refreshToken }
       })
       if (res.data.success) {
-        const newToken = res.data.result.token
+        const result = res.data.result || {}
+        const newToken = result.token
+        const newRefresh = result.refreshToken
+        const userInfo = result.userInfo
         localStorage.setItem('token', newToken)
-        // 更新 user 信息（角色可能变化）
-        if (res.data.result.userInfo) {
-          localStorage.setItem('user', JSON.stringify(res.data.result.userInfo))
+        if (newRefresh) localStorage.setItem('refreshToken', newRefresh)
+        if (userInfo) {
+          // 刷新接口返回的 userInfo.role 可能变化，同步写入本地并通知 Pinia
+          localStorage.setItem('user', JSON.stringify(userInfo))
+          if (userInfo.role) localStorage.setItem('role', userInfo.role)
         }
+        notifySessionRefreshed({ token: newToken, refreshToken: newRefresh, userInfo })
         resolveQueue(newToken)
         originalRequest.headers['X-Access-Token'] = newToken
         return api(originalRequest)
@@ -99,8 +120,7 @@ api.interceptors.response.use(
       redirectToLogin()
       return Promise.reject(error)
     } finally {
-      // 关键修复：无论刷新成功或失败，都必须释放刷新锁，
-      // 否则后续 401 会一直排队 pending，导致页面无数据且无法自动跳登录。
+      // 无论刷新成功或失败，都必须释放刷新锁，否则后续 401 会一直排队 pending
       isRefreshing = false
     }
   }
@@ -111,8 +131,10 @@ function redirectToLogin() {
   localStorage.removeItem('refreshToken')
   localStorage.removeItem('user')
   localStorage.removeItem('role')
-  if (!window.location.href.includes('/login')) {
-    window.location.href = import.meta.env.BASE_URL + 'login'
+  notifySessionCleared()
+  const loginPath = `${import.meta.env.BASE_URL || '/'}login`.replace(/\/{2,}/g, '/')
+  if (!window.location.pathname.endsWith('/login')) {
+    window.location.href = loginPath
   }
 }
 

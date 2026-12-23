@@ -1,7 +1,7 @@
 <template>
   <div class="login-page">
     <!-- 左侧图片区 -->
-    <div class="login-banner">
+    <div class="login-banner" :style="bannerStyle">
       <div class="banner-overlay">
         <h2 class="banner-title">智能制造 · 实时监控</h2>
         <p class="banner-sub">IoT 监控平台</p>
@@ -42,9 +42,11 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { BASE_URL } from '../config'
 
 const router = useRouter()
 const auth = useAuthStore()
+const bannerStyle = { backgroundImage: `url(${BASE_URL}login.jpg)` }
 const username = ref('')
 const password = ref('')
 const loading = ref(false)

@@ -84,19 +84,22 @@ const routes = [
 ]
 
 const router = createRouter({
-  history: createWebHistory('/'),
+  // 与 Vite base 保持一致：开发 /，生产 /iot/
+  history: createWebHistory(import.meta.env.BASE_URL),
   routes
 })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
+  // 等待角色初始化（当前为解析本地会话，避免管理员本地缓存缺失时被误判为无权限）
+  await auth.ready
   if (!to.meta.noAuth && !auth.token) {
-    next('/login')
-  } else if (to.meta.requireAdmin && !auth.isAdmin) {
-    next('/dashboard')
-  } else {
-    next()
+    return '/login'
   }
+  if (to.meta.requireAdmin && !auth.isAdmin) {
+    return '/dashboard'
+  }
+  return true
 })
 
 export default router

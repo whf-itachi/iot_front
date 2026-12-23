@@ -1,0 +1,19 @@
+# 统一使用 LF 行尾：避免 Windows 下 core.autocrlf=true 造成
+# “LF will be replaced by CRLF” 警告以及 LF/CRLF 混用产生的无意义差异
+* text=auto eol=lf
+
+# 二进制文件不做行尾转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.pdf binary
+*.zip binary
+*.xlsx binary
+*.xls binary

@@ -16,7 +16,7 @@
         <tbody>
           <tr v-for="t in tenants" :key="t.id">
             <td>{{ t.id }}</td><td>{{ t.name }}</td>
-            <td>{{ t.createTime || '-' }}</td>
+            <td>{{ t.createTime ? formatDateTime(t.createTime) : '-' }}</td>
             <td>{{ deviceCounts[t.id] || 0 }}</td>
             <td class="action-cell">
               <button @click="manageDevices(t)" class="btn-sm">📡 管理设备</button>
@@ -106,6 +106,9 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import api from '../api'
+import { formatDateTime } from '../utils/format'
+import { getErrorMessage } from '../utils/error'
+import { toast } from '../utils/toast'
 
 const tenants = ref([]); const loading = ref(false); const error = ref('')
 const showAdd = ref(false); const showEdit = ref(null); const deleteTarget = ref(null)
@@ -147,17 +150,24 @@ async function fetchDeviceCounts() {
     for (const [k, v] of Object.entries(counts)) {
       deviceCounts[k] = v
     }
-  } catch (e) { console.error('Failed to load device counts', e) }
+  } catch (e) {
+    toast.warning('设备统计加载失败：' + getErrorMessage(e, '网络错误'))
+  }
 }
 
 async function syncJetLinks() {
   syncing.value = true
   try {
     const res = await api.post('/iot/admin/device/syncAll')
-    alert(res.data.result || res.data.message || '同步完成')
-    fetchDeviceCounts()
-  } catch (e) { alert('同步失败: ' + (e.message || '网络错误')) }
-  syncing.value = false
+    const message = res.data.result || res.data.message || '同步完成'
+    if (res.data.success || res.data.code === 0) toast.success(message)
+    else toast.error(message)
+    await fetchDeviceCounts()
+  } catch (e) {
+    toast.error('同步失败：' + getErrorMessage(e, '网络错误'))
+  } finally {
+    syncing.value = false
+  }
 }
 
 function openAdd() { form.value = {}; showAdd.value = true; showEdit.value = null; saveMsg.value = '' }
@@ -168,10 +178,18 @@ async function doDelete() {
   saving.value = true
   try {
     const res = await api.delete(`/sys/tenant/delete?id=${deleteTarget.value.id}`)
-    if (res.data.success) { deleteTarget.value = null; fetchTenants(); fetchDeviceCounts() }
-    else { alert(res.data.message || '删除失败') }
-  } catch (e) { alert('删除失败: ' + (e.message || '网络错误')) }
-  saving.value = false
+    if (res.data.success) {
+      deleteTarget.value = null
+      toast.success('租户已删除')
+      await Promise.all([fetchTenants(), fetchDeviceCounts()])
+    } else {
+      toast.error(res.data.message || '删除失败')
+    }
+  } catch (e) {
+    toast.error('删除失败：' + getErrorMessage(e, '网络错误'))
+  } finally {
+    saving.value = false
+  }
 }
 
 async function handleSave() {
@@ -191,7 +209,7 @@ async function handleSave() {
       saveMsg.value = res.data.message || '保存失败'
     }
   } catch (e) {
-    saveMsg.value = '操作失败: ' + (e.message || '网络错误')
+    saveMsg.value = '操作失败：' + getErrorMessage(e, '网络错误')
   }
   saving.value = false
 }
@@ -216,7 +234,7 @@ async function manageDevices(t) {
     tenantDevices.value = enriched
     unassignedCount.value = enriched.filter(d => d.tenantId === 0).length
     lockedCount.value = enriched.filter(d => d._locked).length
-  } catch (e) { assignMsg.value = '加载失败: ' + (e.message || '网络错误') }
+  } catch (e) { assignMsg.value = '加载失败：' + getErrorMessage(e, '网络错误') }
   loadingDevices.value = false
 }
 
@@ -240,7 +258,7 @@ async function saveTenantDevices() {
     assignMsg.value = `保存成功：新增 ${addCount} 台，移除 ${removeCount} 台`
     await fetchDeviceCounts()
     await manageDevices(assignTenant.value)
-  } catch (e) { assignMsg.value = '保存失败: ' + (e.message || '网络错误') }
+  } catch (e) { assignMsg.value = '保存失败：' + getErrorMessage(e, '网络错误') }
   savingDevices.value = false
 }
 
@@ -248,10 +266,17 @@ async function syncDevicesFromModal() {
   syncing.value = true; assignMsg.value = ''
   try {
     const res = await api.post('/iot/admin/device/syncAll')
-    assignMsg.value = res.data.result || '同步完成'
-    manageDevices(assignTenant.value)
-  } catch (e) { assignMsg.value = '同步失败' }
-  syncing.value = false
+    if (res.data.success || res.data.code === 0) {
+      assignMsg.value = res.data.result || '同步完成'
+    } else {
+      assignMsg.value = res.data.result || res.data.message || '同步失败'
+    }
+    await manageDevices(assignTenant.value)
+  } catch (e) {
+    assignMsg.value = '同步失败：' + getErrorMessage(e, '网络错误')
+  } finally {
+    syncing.value = false
+  }
 }
 
 function closeModal() { showAdd.value = false; showEdit.value = null; form.value = {}; saveMsg.value = '' }

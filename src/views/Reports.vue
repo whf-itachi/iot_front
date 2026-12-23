@@ -70,7 +70,14 @@
       </div>
     </div>
 
+    <div v-if="error" class="error-banner">
+      <span>{{ error }}</span>
+      <button class="retry-link" type="button" @click="onQuery" :disabled="loading">重试</button>
+    </div>
+
     <div v-if="loading" class="empty-state">加载中...</div>
+
+    <div v-else-if="loadFailed" class="empty-state">报表加载失败，请点击右上角重试</div>
 
     <div v-else-if="noData" class="empty-state">所选时间段 / 范围内暂无数据</div>
 
@@ -273,8 +280,15 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import api from '../api'
+import { formatDateFromDate, monthStartStr, todayStr, formatNumber } from '../utils/format'
+import { exportSectionsPdf } from '../utils/reportExport'
+import { saveBlobResponse } from '../utils/download'
+import { getErrorMessage } from '../utils/error'
+import { useEChart } from '../composables/useEChart'
+import { getChartTheme } from '../utils/chartTheme'
+import { toast } from '../utils/toast'
 
 const presets = [
   { key: 'custom', label: '自定义' },
@@ -294,6 +308,8 @@ const activeTab = ref('processing') // 当前选中的报表 tab
 const loading = ref(false)
 const exporting = ref(false)
 const deviceOptions = ref([])
+const error = ref('')
+const loadFailed = ref(false)
 
 const processing = ref({ total_blades: 0, qualified: 0, qualification_rate: null, avg_after_flatness: null, avg_total_duration: null, alarm_count: 0, per_device: [] })
 const oee = ref({
@@ -323,24 +339,17 @@ const noData = computed(() => {
 })
 
 function fmtDate(d) {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
+  return formatDateFromDate(d)
 }
 // 默认时间范围：本月 1 号至今天
 function setThisMonth() {
-  const today = new Date()
-  const first = new Date(today.getFullYear(), today.getMonth(), 1)
-  filters.value.startTime = fmtDate(first)
-  filters.value.endTime = fmtDate(today)
+  filters.value.startTime = monthStartStr()
+  filters.value.endTime = todayStr()
 }
 
-function pct(v) { return v == null ? '-' : `${Math.round(v * 100, 2)}%` }
+function pct(v) { return v == null ? '-' : `${Math.round(v * 100)}%` }
 function num(v, d = 2) {
-  if (v == null) return '-'
-  const n = Number(v)
-  return isNaN(n) ? String(v) : n.toFixed(d)
+  return formatNumber(v, d, '-')
 }
 
 function commonParams(extra = {}) {
@@ -357,19 +366,30 @@ function commonParams(extra = {}) {
 
 // 一次性拉取四类报表数据（页面同屏展示，查询/导出共用）
 async function fetchAllReports() {
-  try {
-    const [p, o, m, a] = await Promise.all([
-      api.get('/iot/reports/processing', { params: commonParams() }),
-      api.get('/iot/reports/oee', { params: commonParams() }),
-      api.get('/iot/reports/model', { params: commonParams() }),
-      api.get('/iot/reports/alarm-top', { params: commonParams({ top: 10 }) }),
-    ])
-    if (p.data.success) processing.value = p.data
-    if (o.data.success) oee.value = o.data
-    if (m.data.success) modelRows.value = m.data.rows || []
-    if (a.data.success) alarmTop.value = a.data
-    syncIdealCycleDisplay()
-  } catch (e) { /* ignore */ }
+  error.value = ''
+  const requests = [
+    api.get('/iot/reports/processing', { params: commonParams() }),
+    api.get('/iot/reports/oee', { params: commonParams() }),
+    api.get('/iot/reports/model', { params: commonParams() }),
+    api.get('/iot/reports/alarm-top', { params: commonParams({ top: 10 }) }),
+  ]
+  const results = await Promise.allSettled(requests)
+  const failures = []
+  const [p, o, m, a] = results
+  if (p.status === 'fulfilled' && p.value.data?.success) processing.value = p.value.data
+  else failures.push('加工统计：' + getErrorMessage(p.status === 'rejected' ? p.reason : { message: p.value.data?.message }, '加载失败'))
+  if (o.status === 'fulfilled' && o.value.data?.success) oee.value = o.value.data
+  else failures.push('OEE 报告：' + getErrorMessage(o.status === 'rejected' ? o.reason : { message: o.value.data?.message }, '加载失败'))
+  if (m.status === 'fulfilled' && m.value.data?.success) modelRows.value = m.value.data.rows || []
+  else failures.push('型号统计：' + getErrorMessage(m.status === 'rejected' ? m.reason : { message: m.value.data?.message }, '加载失败'))
+  if (a.status === 'fulfilled' && a.value.data?.success) alarmTop.value = a.value.data
+  else failures.push('报警 Top10：' + getErrorMessage(a.status === 'rejected' ? a.reason : { message: a.value.data?.message }, '加载失败'))
+  loadFailed.value = failures.length === 4
+  if (failures.length) {
+    error.value = failures.join('；')
+    if (failures.length < 4) toast.warning(failures.join('；'))
+  }
+  syncIdealCycleDisplay()
 }
 
 function onPreset(key) {
@@ -382,8 +402,12 @@ function onDateCustom() {
 async function fetchDeviceNames() {
   try {
     const res = await api.get('/iot/statistics/device-names')
-    if (res.data.success) deviceOptions.value = res.data.device_names || []
-  } catch (e) { /* ignore */ }
+    if (!res.data?.success) throw new Error(res.data?.message || '设备列表加载失败')
+    deviceOptions.value = res.data.device_names || []
+  } catch (e) {
+    deviceOptions.value = []
+    toast.warning('设备筛选列表加载失败：' + getErrorMessage(e, '网络错误'))
+  }
 }
 function onDeviceChange() {
   preset.value = 'custom'
@@ -419,48 +443,45 @@ async function onTab(key) {
   await renderActiveChart()
 }
 
-// ===== ECharts（屏幕深色 + 离屏浅色，各自独立实例） =====
-// 只渲染当前 tab 对应的屏幕图表（型号 / 报警 tab 才有图表）
-async function renderActiveChart() {
-  if (activeTab.value === 'model') await renderChartInto(screenModelChartRef.value, 'model', false)
-  else if (activeTab.value === 'alarm') await renderChartInto(screenAlarmChartRef.value, 'alarm', false)
-}
-
+// ===== ECharts（屏幕深色 + 离屏浅色，统一走 useEChart / 主题变量） =====
 function buildOption(labels, seriesList, yName, light = false) {
+  const t = getChartTheme(light)
   const series = seriesList.map(s => ({
     name: s.name, type: 'bar', data: s.data,
     itemStyle: { borderRadius: [4, 4, 0, 0], color: s.color }, barMaxWidth: 36,
   }))
-  // 导出用浅色配色，屏幕图表保持深色主题
-  const c = light
-    ? { label: '#334155', line: 'rgba(15,23,42,0.15)', split: 'rgba(15,23,42,0.08)', tipBg: '#ffffff', tipBorder: '#e2e8f0', tipText: '#0f172a', legend: '#334155' }
-    : { label: '#a0aec0', line: 'rgba(148,163,184,0.12)', split: 'rgba(148,163,184,0.06)', tipBg: '#1a2940', tipBorder: 'rgba(148,163,184,0.15)', tipText: '#f1f5f9', legend: '#bcc9db' }
   return {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis', backgroundColor: c.tipBg, borderColor: c.tipBorder, textStyle: { color: c.tipText } },
-    legend: { data: seriesList.map(s => s.name), textStyle: { color: c.legend }, top: 0 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.textPrimary },
+    },
+    legend: { data: seriesList.map(s => s.name), textStyle: { color: t.textSecondary }, top: 0 },
     grid: { left: 60, right: 30, top: 40, bottom: 80 },
     xAxis: {
       type: 'category', data: labels,
-      axisLabel: { color: c.label, rotate: labels.length > 8 ? 45 : 0, fontSize: 10 },
-      axisLine: { lineStyle: { color: c.line } },
+      axisLabel: { color: t.axisText, rotate: labels.length > 8 ? 45 : 0, fontSize: 10 },
+      axisLine: { lineStyle: { color: t.axisLine } },
     },
     yAxis: {
-      type: 'value', name: yName, nameTextStyle: { color: c.label },
-      axisLabel: { color: c.label }, splitLine: { lineStyle: { color: c.split } },
+      type: 'value', name: yName, nameTextStyle: { color: t.axisText },
+      axisLabel: { color: t.axisText }, splitLine: { lineStyle: { color: t.splitLine } },
     },
     series,
   }
 }
 
-// 根据当前数据生成某类报表的 ECharts 配置（型号 / 报警），供离屏导出与打印复用
+// 根据当前数据生成某类报表的 ECharts 配置（型号 / 报警），供屏幕与离屏导出复用
 function chartOption(type, light = false) {
+  const t = getChartTheme(light)
   if (type === 'model') {
     return buildOption(
       modelRows.value.map(r => r.model),
       [
-        { name: '叶片数', data: modelRows.value.map(r => r.total), color: light ? '#0ea5e9' : '#60c7f3' },
-        { name: '合格数', data: modelRows.value.map(r => r.qualified), color: light ? '#16a34a' : '#2aef84' },
+        { name: '叶片数', data: modelRows.value.map(r => r.total), color: t.primary },
+        { name: '合格数', data: modelRows.value.map(r => r.qualified), color: t.successBright },
       ],
       '数量',
       light,
@@ -469,7 +490,7 @@ function chartOption(type, light = false) {
   if (type === 'alarm') {
     return buildOption(
       alarmTop.value.items.map(i => i.fault),
-      [{ name: '出现次数', data: alarmTop.value.items.map(i => i.count), color: light ? '#0ea5e9' : '#60c7f3' }],
+      [{ name: '出现次数', data: alarmTop.value.items.map(i => i.count), color: t.primary }],
       '次数',
       light,
     )
@@ -477,25 +498,30 @@ function chartOption(type, light = false) {
   return null
 }
 
-// 将图表渲染进指定容器（型号 / 报警），重复调用先销毁旧实例
-// light=true 用浅色主题（离屏 PDF），false 用深色主题（屏幕）
-async function renderChartInto(el, type, light = true) {
-  if (!el) return
-  const option = chartOption(type, light)
-  if (!option) return
-  const echarts = await import('echarts')
-  if (el.__chart) el.__chart.dispose()
-  el.__chart = echarts.init(el)
-  el.__chart.setOption(option)
-  el.__chart.resize()
+const screenModelChart = useEChart(screenModelChartRef, () => chartOption('model', false))
+const screenAlarmChart = useEChart(screenAlarmChartRef, () => chartOption('alarm', false))
+const offlineModelChart = useEChart(modelChartRef, () => chartOption('model', true))
+const offlineAlarmChart = useEChart(alarmChartRef, () => chartOption('alarm', true))
+
+// 只渲染当前 tab 对应的屏幕图表（型号 / 报警 tab 才有图表）
+async function renderActiveChart() {
+  if (activeTab.value === 'model') {
+    screenAlarmChart.dispose()
+    await screenModelChart.render()
+  } else if (activeTab.value === 'alarm') {
+    screenModelChart.dispose()
+    await screenAlarmChart.render()
+  } else {
+    screenModelChart.dispose()
+    screenAlarmChart.dispose()
+  }
 }
 
 // 导出/打印前的准备：仅刷新离屏区数据与图表，不触碰 loading，避免页面主体被卸载
 async function prepareOffline() {
   await fetchAllReports()
   await nextTick(); await nextTick()
-  await renderChartInto(modelChartRef.value, 'model', true)
-  await renderChartInto(alarmChartRef.value, 'alarm', true)
+  await Promise.all([offlineModelChart.render(), offlineAlarmChart.render()])
   await nextTick()
 }
 
@@ -504,50 +530,21 @@ async function prepareOffline() {
 async function buildReportPdf() {
   await prepareOffline()
   await nextTick(); await nextTick()
-  const page = document.querySelector('.report-page')
-  if (!page) return
-  const { default: jsPDF } = await import('jspdf')
-  const { default: html2canvas } = await import('html2canvas')
-  const doc = new jsPDF('p', 'mm', 'a4')
-  const pageW = doc.internal.pageSize.getWidth()
-  const pageH = doc.internal.pageSize.getHeight()
-  const margin = 8
-  const contentW = pageW - margin * 2
-  const contentH = pageH - margin * 2
-
-  // 每个 .pdf-section（含标题头）单独截图，作为不可分割的整体
-  const sections = Array.from(page.querySelectorAll('.pdf-section'))
-  let y = margin
-  for (const sec of sections) {
-    const canvas = await html2canvas(sec, { scale: 2, backgroundColor: '#ffffff', logging: false, useCORS: true })
-    const ratio = canvas.height / canvas.width
-    const hMm = contentW * ratio          // 等比缩小：宽度铺满内容区，高度按比例
-    const mbPx = parseFloat(getComputedStyle(sec).marginBottom) || 0
-    const mbMm = (mbPx / (sec.offsetWidth || 1)) * contentW
-
-    // 极端情况：单个分节本身比整页还高，整页缩放铺满高度，避免被截断
-    if (hMm > contentH) {
-      if (y !== margin) { doc.addPage(); y = margin }
-      const s = contentH / hMm
-      const w = contentW * s
-      doc.addImage(canvas.toDataURL('image/png'), 'PNG', margin + (contentW - w) / 2, y, w, contentH)
-      y = margin + contentH + mbMm
-      if (y > margin + contentH) { doc.addPage(); y = margin }
-      continue
-    }
-    // 当前页剩余空间不足就整节换页，绝不从组件中间切开
-    if (y + hMm > margin + contentH) { doc.addPage(); y = margin }
-    doc.addImage(canvas.toDataURL('image/png'), 'PNG', margin, y, contentW, hMm)
-    y += hMm + mbMm
-  }
-
-  doc.save(`报表中心_${filters.value.startTime}_${filters.value.endTime}.pdf`)
+  await exportSectionsPdf({
+    pageSelector: '.report-page',
+    sectionsSelector: '.pdf-section',
+    filename: `报表中心_${filters.value.startTime}_${filters.value.endTime}.pdf`,
+    backgroundColor: '#ffffff',
+    scale: 2,
+  })
 }
 
 async function handleExportPDF() {
   exporting.value = true
   try {
     await buildReportPdf()
+  } catch (e) {
+    toast.error('PDF 导出失败：' + getErrorMessage(e))
   } finally {
     exporting.value = false
   }
@@ -556,24 +553,9 @@ async function handleExportPDF() {
 async function handleExportExcel() {
   try {
     const res = await api.get('/iot/reports/all/excel', { params: commonParams(), responseType: 'blob' })
-    const ct = res.headers['content-type'] || ''
-    if (ct.includes('application/json')) {
-      const text = await res.data.text()
-      const err = JSON.parse(text)
-      alert(err.message || '导出失败')
-      return
-    }
-    const blob = res.data
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `报表中心_${filters.value.startTime}_${filters.value.endTime}.xlsx`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    await saveBlobResponse(res, `报表中心_${filters.value.startTime}_${filters.value.endTime}.xlsx`)
   } catch (e) {
-    alert('Excel 导出失败: ' + (e?.message || '未知错误'))
+    toast.error('Excel 导出失败：' + getErrorMessage(e))
   }
 }
 
@@ -587,21 +569,6 @@ onMounted(async () => {
   await nextTick()
   await renderActiveChart()
 })
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleResize)
-  screenModelChartRef.value?.__chart?.dispose()
-  screenAlarmChartRef.value?.__chart?.dispose()
-  modelChartRef.value?.__chart?.dispose()
-  alarmChartRef.value?.__chart?.dispose()
-})
-function handleResize() {
-  screenModelChartRef.value?.__chart?.resize()
-  screenAlarmChartRef.value?.__chart?.resize()
-  modelChartRef.value?.__chart?.resize()
-  alarmChartRef.value?.__chart?.resize()
-}
-window.addEventListener('resize', handleResize)
 </script>
 
 <style scoped>
@@ -610,12 +577,13 @@ window.addEventListener('resize', handleResize)
 .page-header h2 { font-size: 20px; color: var(--text-primary); font-weight: 700; }
 
 .filter-bar {
-  display: flex; flex-direction: column; gap: 10px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 10px;
+  width: 100%;
   margin-bottom: 20px; padding: 10px 14px;
   background: var(--bg-card); border: 1px solid var(--border-default);
   border-radius: 10px; box-shadow: var(--shadow-card);
 }
-.filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 34px; }
+.filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-height: 34px; width: 100%; }
 .filter-item { display: flex; flex-direction: row; align-items: center; gap: 6px; flex-shrink: 0; }
 .filter-label { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .filter-select, .date-input, .num-input {

@@ -2,7 +2,7 @@
   <div class="layout">
     <aside class="sidebar">
       <div class="logo">
-        <img src="/haitch.png" class="logo-icon" alt="IoT 监控平台" />
+        <img :src="baseUrl + 'haitch.png'" class="logo-icon" alt="IoT 监控平台" />
         <span>IoT 监控平台</span>
       </div>
       <nav class="menu">
@@ -86,10 +86,13 @@ import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
+import { BASE_URL } from '../config'
 import { passwordStrengthError } from '../utils/password'
+import { getErrorMessage } from '../utils/error'
 
 const router = useRouter()
 const auth = useAuthStore()
+const baseUrl = BASE_URL
 
 const showProfileModal = ref(false)
 const newUsername = ref('')
@@ -154,7 +157,7 @@ async function handleChangePwd() {
       pwdMsg.value = res.data.message || '修改失败'
     }
   } catch (e) {
-    pwdMsg.value = '修改失败，请稍后重试'
+    pwdMsg.value = '修改失败：' + getErrorMessage(e, '请稍后重试')
   }
   pwdLoading.value = false
 }

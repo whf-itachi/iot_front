@@ -1,5 +1,10 @@
 <template>
   <div class="dashboard">
+    <div v-if="loadErrors" class="error-banner">
+      <span>{{ loadErrors }}</span>
+      <button class="retry-btn" type="button" @click="refreshAll">重试</button>
+    </div>
+
     <div class="top-grid">
       <div class="kpi-col">
         <div class="kpi-grid">
@@ -28,7 +33,7 @@
         <div class="kpi-card">
           <div class="kpi-label">累计加工叶片</div>
           <div class="kpi-value">{{ loading ? '-' : bladeStats.totalCount }}</div>
-          <div class="kpi-sub">今日 {{ bladeStats.todayCount }} 片</div>
+          <div class="kpi-sub">今日 {{ loading ? '-' : bladeStats.todayCount }} 片</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">叶片平均加工时间</div>
@@ -58,7 +63,11 @@
           <span class="panel-range">近 2 天</span>
         </div>
         <div class="alarm-list">
-          <div v-if="!alarms.length" class="alarm-empty">近 2 天内暂无告警</div>
+          <div v-if="alarmsError" class="alarm-empty alarm-error">
+            <span>{{ alarmsError }}</span>
+            <button class="retry-btn" type="button" @click="fetchAlarms">重试</button>
+          </div>
+          <div v-else-if="!alarms.length" class="alarm-empty">近 2 天内暂无告警</div>
           <div v-for="alarm in alarms" :key="alarm.id" class="alarm-item">
             <span class="alarm-dot" :class="alarm.level"></span>
             <span class="alarm-content" :class="alarm.level" :title="alarm.fullText">{{ alarm.fullText }}</span>
@@ -70,29 +79,36 @@
 
     <div class="promo-video">
       <div class="video-wrap">
-        <video src="/haitch_advertise.mp4" autoplay muted loop playsinline preload="auto"></video>
+        <video :src="baseUrl + 'haitch_advertise.mp4'" autoplay muted loop playsinline preload="auto"></video>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { useAuthStore } from '../stores/auth'
+import { ref, computed, onMounted, watch } from 'vue'
 import api from '../api'
+import { BASE_URL } from '../config'
+import { formatShortDateTime } from '../utils/format'
+import { getErrorMessage } from '../utils/error'
+import { useEChart } from '../composables/useEChart'
+import { getChartTheme, withAlpha } from '../utils/chartTheme'
 
-const auth = useAuthStore()
+const baseUrl = BASE_URL
 const stats = ref({ totalDevices: 0, onlineDevices: 0, offlineDevices: 0 })
 const bladeStats = ref({ totalCount: 0, todayCount: 0, avgDuration: 0, durationCount: 0 })
 const alarms = ref([])
-const deviceMap = ref({})
+const deviceNameCache = ref({})
 const qualificationData = ref({ pass: 0, total: 0 })
 const trendBuckets = ref({ day: [], week: [], month: [] })
 const trendMode = ref('day')
 const chartEl = ref(null)
-let chartInstance = null
-let resizeObserver = null
 const loading = ref(true)
+const statsError = ref('')
+const trendError = ref('')
+const alarmsError = ref('')
+
+const loadErrors = computed(() => [statsError.value, trendError.value].filter(Boolean).join('；'))
 
 const onlineRate = computed(() => {
   if (!stats.value.totalDevices) return '0.0'
@@ -121,157 +137,153 @@ const trendTitle = computed(() => ({
 
 const trendData = computed(() => trendBuckets.value[trendMode.value] || [])
 
-onMounted(async () => {
-  if (!auth.roleLoaded) {
-    await new Promise(resolve => {
-      const timer = setInterval(() => { if (auth.roleLoaded) { clearInterval(timer); resolve() } }, 100)
-      setTimeout(() => { clearInterval(timer); resolve() }, 3000)
-    })
-  }
-  await fetchDeviceStats()
-  await Promise.allSettled([fetchBladeStats(), fetchAlarms()])
-  loading.value = false
-  await renderTrendChart()
-  window.addEventListener('resize', handleChartResize)
-  if (chartEl.value) {
-    resizeObserver = new ResizeObserver(handleChartResize)
-    resizeObserver.observe(chartEl.value)
-  }
-})
-
+// 只取分页 total，不再一次性拉取全量设备列表
 async function fetchDeviceStats() {
+  statsError.value = ''
   try {
-    // 设备列表由后端按当前登录用户可见范围过滤
-    const listRes = await api.get('/iot/admin/device/list?pageNo=1&pageSize=500')
-    const all = listRes.data.result?.records || []
-    const total = listRes.data.result?.total ?? all.length
+    const [allRes, onlineRes] = await Promise.all([
+      api.get('/iot/admin/device/list', { params: { pageNo: 1, pageSize: 1 } }),
+      api.get('/iot/admin/device/list', { params: { pageNo: 1, pageSize: 1, stateValue: 'online' } }),
+    ])
+    if (!allRes.data?.success) throw new Error(allRes.data?.message || '设备统计查询失败')
+    if (!onlineRes.data?.success) throw new Error(onlineRes.data?.message || '在线设备数查询失败')
+    const total = allRes.data.result?.total ?? 0
+    const online = onlineRes.data.result?.total ?? 0
     stats.value = {
       totalDevices: total,
-      onlineDevices: all.filter(d => d.stateValue === 'online').length,
-      offlineDevices: all.filter(d => d.stateValue !== 'online').length
+      onlineDevices: online,
+      offlineDevices: Math.max(0, total - online),
     }
-    all.forEach(d => { deviceMap.value[String(d.id)] = d.name || d.id })
-  } catch (e) { /* 忽略 */ }
+  } catch (e) {
+    statsError.value = '设备统计加载失败：' + getErrorMessage(e, '网络错误')
+  }
 }
 
 async function fetchBladeStats() {
+  trendError.value = ''
   try {
-    // 计数、均值、合格数、趋势分桶全部由后端 SQL 聚合，避免拉取全部加工记录
+    // 计数、均值、合格数、趋势分桶全部由后端 SQL 聚合
     const res = await api.get('/iot/statistics/flatness/summary')
-    if (!res.data.success) return
+    if (!res.data?.success) throw new Error(res.data?.message || '加工统计查询失败')
     const data = res.data
-    bladeStats.value.totalCount = data.total ?? 0
-    bladeStats.value.todayCount = data.today_count || 0
-    bladeStats.value.avgDuration = data.avg_duration || 0
-    bladeStats.value.durationCount = data.duration_count || 0
+    bladeStats.value = {
+      totalCount: data.total ?? 0,
+      todayCount: data.today_count || 0,
+      avgDuration: data.avg_duration || 0,
+      durationCount: data.duration_count || 0,
+    }
     qualificationData.value = {
       pass: data.qualified_count || 0,
       total: data.judged_count || 0
     }
     trendBuckets.value = data.trend || { day: [], week: [], month: [] }
-  } catch (e) { /* 忽略 */ }
+  } catch (e) {
+    trendError.value = '加工统计加载失败：' + getErrorMessage(e, '网络错误')
+  }
+}
+
+async function resolveDeviceNames(ids) {
+  const missing = ids.filter(id => id && !deviceNameCache.value[id])
+  if (!missing.length) return
+  await Promise.all(missing.map(async (id) => {
+    try {
+      const res = await api.get(`/iot/admin/device/${encodeURIComponent(id)}`)
+      if (res.data?.success && res.data.result?.name) {
+        deviceNameCache.value[id] = res.data.result.name
+      }
+    } catch (_) {
+      // 单个设备名解析失败时保留原始 ID，不影响告警列表展示
+    }
+  }))
 }
 
 async function fetchAlarms() {
+  alarmsError.value = ''
   try {
     const now = Date.now()
     const twoDaysAgo = now - 2 * 24 * 60 * 60 * 1000
     const res = await api.get('/webhook/event/alarms', {
       params: { start_time: twoDaysAgo, end_time: now, limit: 20 }
     })
-    if (!res.data.success) return
+    if (!res.data?.success) throw new Error(res.data?.message || '告警查询失败')
     const rows = res.data.result || []
+    const ids = [...new Set(rows.map(r => String(r.device_id || '')).filter(Boolean))]
+    await resolveDeviceNames(ids)
     alarms.value = rows.map(r => {
-      const name = deviceMap.value[String(r.device_id)] || r.device_id || '未知设备'
+      const name = deviceNameCache.value[String(r.device_id)] || r.device_id || '未知设备'
       const raw = r.alarm_content
       const isEmpty = !raw || !String(raw).trim()
       const content = isEmpty ? '告警恢复' : raw
       return {
         id: r.id,
         fullText: `${name} ${content}`,
-        timeText: formatTime(r.alarm_time),
+        timeText: formatShortDateTime(r.alarm_time),
         level: isEmpty ? 'level-success' : 'level-active'
       }
     })
   } catch (e) {
-    // 告警接口失败不阻断首页主体展示
     alarms.value = []
+    alarmsError.value = '告警加载失败：' + getErrorMessage(e, '网络错误')
   }
 }
 
-function formatTime(ts) {
-  if (!ts) return '--:--'
-  const d = new Date(ts)
-  if (isNaN(d.getTime())) return '--:--'
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  const hh = String(d.getHours()).padStart(2, '0')
-  const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${mm}-${dd} ${hh}:${mi}`
-}
-
-async function renderTrendChart() {
-  await nextTick()
-  if (!chartEl.value) return
-  const echarts = await import('echarts')
-  if (chartInstance) chartInstance.dispose()
-  chartInstance = echarts.init(chartEl.value)
-  chartInstance.setOption({
+function buildTrendOption(echarts) {
+  const t = getChartTheme()
+  const data = trendData.value
+  return {
     backgroundColor: 'transparent',
     grid: { left: 38, right: 14, top: 12, bottom: 22 },
     tooltip: {
       trigger: 'axis',
-      backgroundColor: '#1a2940',
-      borderColor: 'rgba(148,163,184,0.15)',
-      textStyle: { color: '#f1f5f9' },
+      backgroundColor: t.tooltipBg,
+      borderColor: t.tooltipBorder,
+      textStyle: { color: t.textPrimary },
       formatter: p => `${p[0].axisValue}：${p[0].value} 片`
     },
     xAxis: {
       type: 'category',
-      data: trendData.value.map(d => d.label),
-      axisLabel: { color: '#a0aec0', fontSize: 10, interval: 1 },
-      axisLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } },
+      data: data.map(d => d.label),
+      axisLabel: { color: t.axisText, fontSize: 10, interval: 1 },
+      axisLine: { lineStyle: { color: t.axisLine } },
       axisTick: { show: false }
     },
     yAxis: {
       type: 'value',
-      axisLabel: { color: '#a0aec0', fontSize: 10 },
-      splitLine: { lineStyle: { color: 'rgba(148,163,184,0.06)' } }
+      axisLabel: { color: t.axisText, fontSize: 10 },
+      splitLine: { lineStyle: { color: t.splitLine } }
     },
     series: [{
       type: 'bar',
-      data: trendData.value.map(d => d.count),
+      data: data.map(d => d.count),
       barMaxWidth: 16,
       itemStyle: {
         borderRadius: [4, 4, 0, 0],
         color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: '#60c7f3' },
-          { offset: 1, color: 'rgba(96,199,243,0.18)' }
+          { offset: 0, color: t.primary },
+          { offset: 1, color: withAlpha(t.primary, 0.18) }
         ])
       }
     }]
-  })
+  }
 }
 
-function handleChartResize() {
-  if (chartInstance) chartInstance.resize()
+const { render: renderTrendChart } = useEChart(chartEl, echarts => buildTrendOption(echarts))
+
+watch(trendMode, () => renderTrendChart())
+watch(trendData, () => renderTrendChart())
+
+async function loadAll() {
+  loading.value = true
+  await Promise.allSettled([fetchDeviceStats(), fetchBladeStats(), fetchAlarms()])
+  loading.value = false
+  await renderTrendChart()
 }
 
-function updateTrendChartData() {
-  if (!chartInstance) return
-  chartInstance.setOption({
-    xAxis: { data: trendData.value.map(d => d.label) },
-    series: [{ data: trendData.value.map(d => d.count) }]
-  })
+async function refreshAll() {
+  await loadAll()
 }
 
-watch(trendMode, updateTrendChartData)
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleChartResize)
-  if (resizeObserver) resizeObserver.disconnect()
-  if (chartInstance) chartInstance.dispose()
-})
+onMounted(loadAll)
 </script>
 
 <style scoped>
@@ -417,6 +429,10 @@ onBeforeUnmount(() => {
   font-size: 13px;
   color: var(--text-muted);
   padding: 8px 0;
+}
+.alarm-error {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  color: var(--color-danger-text);
 }
 
 .kpi-card {

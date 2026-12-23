@@ -36,8 +36,10 @@
       <button class="reset-btn" @click="resetRange" :disabled="loading">最近一周</button>
     </div>
 
-    <!-- 错误提示 -->
-    <div v-if="error" class="error-banner">{{ error }}</div>
+    <div v-if="error" class="error-banner">
+      <span>{{ error }}</span>
+      <button class="retry-link" type="button" @click="onSearch">重试</button>
+    </div>
 
     <!-- 汇总统计卡片 -->
     <div class="stat-cards">
@@ -48,10 +50,10 @@
     </div>
 
     <!-- 明细表 -->
-    <div v-if="loading" class="loading-spinner">加载中...</div>
-    <div v-else-if="!records.length" class="empty">该时间范围内暂无加工数据</div>
-    <div v-else class="table-wrap">
-      <table class="detail-table">
+    <div v-if="loading" class="loading-state">加载中...</div>
+    <div v-else-if="!error && !records.length" class="empty-state">该时间范围内暂无加工数据</div>
+    <div v-else-if="records.length" class="table-wrap">
+      <table class="data-table">
         <thead>
           <tr>
             <th>叶片编号</th>
@@ -73,7 +75,7 @@
             <td>{{ fmtNum(r.total_duration) }}</td>
             <td>{{ r.operator || '-' }}</td>
             <td>{{ r.mill_result || '-' }}</td>
-            <td>{{ fmtTime(r.event_time) }}</td>
+            <td>{{ formatDateTime(r.event_time) }}</td>
           </tr>
         </tbody>
       </table>
@@ -93,6 +95,9 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '../api'
 import Pagination from '../components/Pagination.vue'
+import { DEFAULT_PAGE_SIZE } from '../config'
+import { formatDateFromDate, formatDateTime } from '../utils/format'
+import { getErrorMessage } from '../utils/error'
 
 const route = useRoute()
 const router = useRouter()
@@ -108,32 +113,20 @@ const error = ref('')
 const records = ref([])
 const stats = ref(null)
 const pageNo = ref(1)
-const pageSize = ref(20)
+const pageSize = ref(DEFAULT_PAGE_SIZE)
 const total = ref(0)
-
-function toDateStr(d) {
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
 
 function resetRange() {
   const today = new Date()
   const weekAgo = new Date()
   weekAgo.setDate(today.getDate() - 7)
-  startTime.value = toDateStr(weekAgo)
-  endTime.value = toDateStr(today)
+  startTime.value = formatDateFromDate(weekAgo)
+  endTime.value = formatDateFromDate(today)
 }
 
 function fmtNum(val) {
   if (val === null || val === undefined || val === 0) return '-'
   return val
-}
-
-function fmtTime(ts) {
-  if (!ts) return '-'
-  try { return new Date(Number(ts)).toLocaleString('zh-CN') } catch (e) { return '-' }
 }
 
 const statCards = computed(() => {
@@ -164,7 +157,7 @@ async function fetchDetail() {
       page_size: pageSize.value,
     }
     const res = await api.get('/iot/statistics/device-detail', { params })
-    if (res.data && res.data.success) {
+    if (res.data?.success) {
       records.value = res.data.records || []
       stats.value = res.data.statistics || null
       total.value = res.data.total ?? 0
@@ -178,7 +171,7 @@ async function fetchDetail() {
     records.value = []
     stats.value = null
     total.value = 0
-    error.value = '加载失败: ' + (e.response?.data?.message || e.message || '网络错误')
+    error.value = '加载失败：' + getErrorMessage(e, '网络错误')
   } finally {
     loading.value = false
   }
@@ -219,43 +212,9 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.device-detail-page { padding: 0; }
-.page-header { margin-bottom: 20px; }
-.title-block { display: flex; align-items: center; gap: 16px; }
-.back-btn {
-  padding: 6px 14px; background: var(--bg-card); border: 1px solid var(--border-default);
-  color: var(--text-muted); border-radius: 6px; cursor: pointer; transition: all 0.2s; font-size: 13px;
-}
-.back-btn:hover { border-color: var(--border-focus); color: var(--color-primary); }
-.page-header h2 { font-size: 20px; color: var(--text-primary); }
 .subtitle { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
 .subtitle .dev-name { color: var(--color-primary); font-weight: 600; }
 .subtitle .dev-id { color: var(--text-placeholder); }
-
-.filter-bar { display: flex; gap: 16px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
-.filter-group { display: flex; gap: 6px; align-items: center; }
-.filter-group label { color: var(--text-muted); font-size: 13px; white-space: nowrap; }
-.filter-group input[type="date"],
-.filter-group input[type="text"] {
-  padding: 6px 12px; border: 1px solid var(--border-default); border-radius: 6px;
-  background: var(--bg-input); color: var(--text-primary); font-size: 13px;
-}
-.filter-group input[type="text"] { width: 180px; }
-.filter-group input::placeholder { color: var(--text-placeholder); }
-.filter-group input:focus { outline: none; border-color: var(--border-focus); }
-.search-btn {
-  padding: 6px 18px; background: var(--gradient-primary); border: none; color: #0b1221;
-  border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 600; transition: all 0.2s;
-}
-.search-btn:hover:not(:disabled) { box-shadow: var(--shadow-glow); }
-.search-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.reset-btn {
-  padding: 6px 14px; background: var(--bg-card); border: 1px solid var(--border-default);
-  color: var(--text-muted); border-radius: 6px; cursor: pointer; font-size: 13px; transition: all 0.2s;
-}
-.reset-btn:hover:not(:disabled) { border-color: var(--border-focus); color: var(--color-primary); }
-
-.error-banner { background: var(--color-danger-bg); border: 1px solid rgba(239,68,68,0.25); color: var(--color-danger-text); padding: 12px 16px; border-radius: 4px; margin-bottom: 16px; font-size: 13px; }
 
 .stat-cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 8px; }
 .stat-card {
@@ -265,17 +224,7 @@ onMounted(() => {
 .stat-label { color: var(--text-muted); font-size: 13px; margin-bottom: 10px; }
 .stat-value { color: var(--color-primary); font-size: 26px; font-weight: 700; line-height: 1; }
 .stat-unit { color: var(--text-muted); font-size: 13px; font-weight: 400; margin-left: 4px; }
-.stat-note { color: var(--text-placeholder); font-size: 12px; margin: 6px 2px 18px; }
-
-.table-wrap { background: var(--bg-card); border: 1px solid var(--border-default); border-radius: 8px; overflow: hidden; box-shadow: var(--shadow-card); }
-.detail-table { width: 100%; border-collapse: collapse; }
-.detail-table th { text-align: left; padding: 12px 16px; font-size: 13px; color: var(--text-muted); border-bottom: 1px solid var(--border-default); background: var(--bg-table-header); white-space: nowrap; }
-.detail-table td { padding: 10px 16px; font-size: 14px; color: var(--text-primary); border-bottom: 1px solid var(--border-light); white-space: nowrap; }
-.detail-table tr:hover td { background: var(--bg-hover); }
 .blade-id { color: var(--color-primary-light); font-weight: 500; }
-
-.loading-spinner { text-align: center; padding: 48px; color: var(--text-muted); font-size: 14px; }
-.empty { text-align: center; padding: 48px; color: var(--text-muted); }
 
 @media (max-width: 1100px) {
   .stat-cards { grid-template-columns: repeat(2, 1fr); }

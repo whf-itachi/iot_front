@@ -180,6 +180,8 @@ import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '../stores/auth'
 import api from '../api'
 import { passwordStrengthError } from '../utils/password'
+import { getErrorMessage } from '../utils/error'
+import { toast } from '../utils/toast'
 
 const auth = useAuthStore()
 const users = ref([]); const loading = ref(false); const error = ref('')
@@ -387,14 +389,22 @@ async function fetchUsers() {
 
     // 统计设备数（并行请求）
     const counts = {}
+    let countFailures = 0
     await Promise.all(users.value.map(async u => {
       try {
         const r = await api.get(`/iot/admin/device/userDeviceIds/${u.id}`)
         counts[u.id] = (r.data.result || []).length
-      } catch (e) { counts[u.id] = 0 }
+      } catch (e) {
+        counts[u.id] = 0
+        countFailures++
+      }
     }))
     deviceCounts.value = counts
-  } catch (e) { error.value = '加载失败' }
+    if (countFailures) toast.warning(`有 ${countFailures} 个用户的设备数加载失败，已暂按 0 显示`)
+  } catch (e) {
+    users.value = []
+    error.value = '加载失败：' + getErrorMessage(e, '网络错误')
+  }
   loading.value = false
 }
 
@@ -439,7 +449,7 @@ async function handleResetPwd() {
       resetPwdMsg.value = res.data.message || '重置失败'
     }
   } catch (e) {
-    resetPwdMsg.value = e.response?.data?.detail || e.response?.data?.message || '重置失败'
+    resetPwdMsg.value = getErrorMessage(e, '重置失败')
   }
   resetPwdSaving.value = false
 }
@@ -450,10 +460,20 @@ async function doDelete() {
     const uid = deleteTarget.value.id
     const res = await api.delete('/sys/user/delete', { params: { id: uid } })
     if (res.data.success || res.data.code === 0) {
-      try { await api.post(`/iot/admin/device/cleanUserBindings/${uid}`) } catch (e) {}
-      deleteTarget.value = null; fetchUsers()
-    } else alert(res.data.message || '删除失败')
-  } catch (e) { alert(e.response?.data?.detail || e.response?.data?.message || '删除失败') }
+      try {
+        await api.post(`/iot/admin/device/cleanUserBindings/${uid}`)
+      } catch (e) {
+        toast.warning('用户已删除，但设备绑定清理失败：' + getErrorMessage(e))
+      }
+      deleteTarget.value = null
+      await fetchUsers()
+      toast.success('用户已删除')
+    } else {
+      toast.error(res.data.message || '删除失败')
+    }
+  } catch (e) {
+    toast.error('删除失败：' + getErrorMessage(e, '网络错误'))
+  }
   saving.value = false
 }
 
@@ -521,7 +541,7 @@ async function handleSave() {
       setTimeout(() => { closeModal(); fetchUsers() }, 500)
     }
   } catch (e) {
-    saveMsg.value = e.response?.data?.detail || e.response?.data?.message || e.message || '网络错误'
+    saveMsg.value = getErrorMessage(e, '网络错误')
   }
   saving.value = false
 }
@@ -567,7 +587,7 @@ async function manageDevices(u) {
     })
     allDevices.value = all.map(d => ({ ...d, _bound: targetBound.has(d.id), _boundUsers: bindingMap[d.id] || [] }))
     selectedDeviceIds.value = all.filter(d => targetBound.has(d.id)).map(d => d.id)
-  } catch (e) { bindMsg.value = '加载失败: ' + (e.message || '') }
+  } catch (e) { bindMsg.value = '加载失败：' + getErrorMessage(e, '网络错误') }
   loadingDevices.value = false
 }
 
@@ -594,7 +614,7 @@ async function saveDeviceBinding() {
     bindMsg.value = ''
     await fetchUsers()
   } catch (e) {
-    bindMsg.value = '保存失败: ' + (e.response?.data?.detail || e.message || '网络错误')
+    bindMsg.value = '保存失败：' + getErrorMessage(e, '网络错误')
     bindOk.value = false
   }
   savingBind.value = false
