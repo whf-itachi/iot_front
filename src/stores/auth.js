@@ -10,10 +10,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isLoggedIn = computed(() => !!token.value)
   const isSuperAdmin = computed(() => role.value === 'superadmin')
-  const isAdmin = computed(() => role.value === 'admin' || role.value === 'superadmin')
+  const isOperateAdmin = computed(() => role.value === 'operateadmin')
+  const isAdmin = computed(() => ['admin', 'operateadmin', 'superadmin'].includes(role.value))
   const canManageTenants = computed(() => role.value === 'superadmin')
-  const canManageUsers = computed(() => role.value === 'admin' || role.value === 'superadmin')
-  const canAddUser = computed(() => role.value === 'admin' || role.value === 'superadmin')
+  const canManageUsers = computed(() => ['admin', 'operateadmin', 'superadmin'].includes(role.value))
+  const canAddUser = computed(() => ['admin', 'operateadmin', 'superadmin'].includes(role.value))
+  // 可调整账号角色（superadmin 授予全部角色，operateadmin 授予 admin/employee）
+  const canManageRoles = computed(() => ['operateadmin', 'superadmin'].includes(role.value))
+  const canManageAdmins = computed(() => ['operateadmin', 'superadmin'].includes(role.value))
 
   // 标记是否已加载完角色
   const roleLoaded = ref(false)
@@ -92,5 +96,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, token, role, roleLoaded, myDeviceIds, isLoggedIn, isSuperAdmin, isAdmin, canManageTenants, canManageUsers, canAddUser, loadRole, loadMyDeviceIds, login, logout, updateSession }
+  return { user, token, role, roleLoaded, myDeviceIds, isLoggedIn, isSuperAdmin, isOperateAdmin, isAdmin, canManageTenants, canManageUsers, canAddUser, canManageRoles, canManageAdmins, loadRole, loadMyDeviceIds, login, logout, updateSession }
 })

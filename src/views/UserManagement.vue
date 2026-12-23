@@ -3,47 +3,57 @@
     <div class="page-header">
       <h2>用户管理</h2>
       <div class="header-btns">
-        <div class="view-toggle">
-          <button :class="['toggle-btn', { active: !showTree }]" @click="showTree = false">📋 用户列表</button>
-          <button :class="['toggle-btn', { active: showTree }]" @click="showTree = true; loadTree()">🏛 组织架构</button>
+        <div class="view-tabs">
+          <button :class="['view-tab', { active: viewMode === 'list' }]" @click="viewMode = 'list'">用户列表</button>
+          <button :class="['view-tab', { active: viewMode === 'tree' }]" @click="viewMode = 'tree'">从属关系</button>
         </div>
         <button v-if="auth.canAddUser" @click="openAdd" class="btn-success">+ 新增用户</button>
       </div>
     </div>
-    <!-- 组织架构（切换视图） -->
-    <div v-if="showTree" class="admin-card">
-      <h3>组织架构</h3>
-      <div v-if="loadingTree" class="loading-state">加载中...</div>
-      <div v-else-if="!flatTree.length" class="empty-state" style="padding:20px;text-align:center;color:var(--text-muted);">暂无数据</div>
-      <div v-else class="tree-container">
-        <div v-for="node in flatTree" :key="node.userId" class="tree-row" :style="{ paddingLeft: (node.level * 24) + 'px' }">
-          <span v-if="node.level > 0" class="tree-connector">├─</span>
-          <div class="node-box" :class="{ 'root-box': node.isMe }">
-            <span class="node-name">{{ node.username }} <span v-if="node.isMe" class="me-tag">(我)</span></span>
-            <span class="node-role">{{ node.roleType === 'superadmin' ? '超管' : node.roleType === 'admin' ? '管理员' : '员工' }}</span>
-          </div>
+
+    <!-- 从属关系树视图 -->
+    <div class="admin-card tree-card" v-if="viewMode === 'tree' && !loading && orgTreeFlat.length">
+      <div class="tree-title">账号从属关系</div>
+      <div class="org-tree">
+        <div
+          v-for="node in orgTreeFlat"
+          :key="node.id"
+          class="tree-row"
+          :style="{ paddingLeft: (node.level * 28 + 12) + 'px' }"
+        >
+          <span v-if="node.level > 0" class="tree-branch">├─</span>
+          <span class="tree-name">{{ node.realname || node.username }}</span>
+          <span class="tree-account">({{ node.username }})</span>
+          <span class="tree-role" :class="'tree-role-' + node.roleType">{{ roleLabel(node.roleType) }}</span>
+          <span v-if="node.id === auth.user?.id" class="tree-me">我</span>
         </div>
       </div>
     </div>
+    <div class="admin-card" v-else-if="viewMode === 'tree'">
+      <div v-if="loading" class="loading-state">加载中...</div>
+      <div v-else-if="error" class="error-msg">{{ error }}</div>
+      <div v-else class="empty-state">暂无用户数据</div>
+    </div>
 
-    <!-- 用户列表（切换视图） -->
-    <div v-else class="admin-card">
+    <div class="admin-card" v-else>
       <div v-if="loading" class="loading-state">加载中...</div>
       <div v-if="error" class="error-msg">{{ error }}</div>
       <table v-if="!loading && users.length" class="admin-table">
-        <thead><tr><th>账号名</th><th>姓名</th><th>角色</th><th>所属租户</th><th>上级</th><th>设备数</th><th>操作</th></tr></thead>
+        <thead><tr><th>账号名</th><th>姓名</th><th>角色</th><th>所属租户</th><th>所属上级</th><th>设备数</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="u in users" :key="u.id">
             <td>{{ u.username }}</td><td>{{ u.realname || '-' }}</td>
-            <td><span :class="roleClass(u)">{{ roleLabel(u) }}</span></td>
+            <td><span :class="roleClass(u.roleType)">{{ roleLabel(u.roleType) }}</span></td>
             <td>{{ tenantNames[u.relTenantIds] || '-' }}</td>
             <td>{{ parentName(u) }}</td>
             <td>{{ deviceCounts[u.id] || 0 }}</td>
             <td class="action-cell">
-              <button @click="manageDevices(u)" class="btn-sm">📡 设备({{ deviceCounts[u.id] || 0 }})</button>
-              <button @click="editUser(u)" class="btn-sm">✏️</button>
-              <button v-if="auth.isSuperAdmin" @click="openResetPwd(u)" class="btn-sm btn-warn">🔒</button>
-              <button @click="confirmDelete(u)" class="btn-sm btn-danger">🗑</button>
+              <template v-if="canManageRow(u)">
+                <button @click="manageDevices(u)" class="btn-sm">📡 设备({{ deviceCounts[u.id] || 0 }})</button>
+                <button @click="editUser(u)" class="btn-sm">✏️</button>
+                <button v-if="auth.isSuperAdmin" @click="openResetPwd(u)" class="btn-sm btn-warn">🔒</button>
+                <button @click="confirmDelete(u)" class="btn-sm btn-danger">🗑</button>
+              </template>
             </td>
           </tr>
         </tbody>
@@ -58,25 +68,42 @@
         <form @submit.prevent="handleSave" class="admin-form">
           <div class="form-item"><label>账号名</label><input v-model="form.username" class="form-input" required :disabled="!!showEdit" /></div>
           <div class="form-item"><label>密码</label><input v-model="form.password" type="password" class="form-input" :required="!showEdit" :placeholder="showEdit ? '留空则不修改密码' : ''" /></div>
-          <div class="form-item" v-if="!showEdit"><label>姓名</label><input v-model="form.realname" class="form-input" /></div>
-          <div class="form-item" v-if="!showEdit"><label>所属租户</label>
+          <div class="form-item"><label>姓名</label><input v-model="form.realname" class="form-input" /></div>
+
+          <!-- 创建时指定角色；编辑时仅 superadmin/operateadmin 可调整 -->
+          <div class="form-item">
+            <label>角色</label>
+            <select v-if="formRoleOptions.length" v-model="form.roleType" @change="onRoleChange" class="form-input">
+              <option v-for="r in formRoleOptions" :key="r.value" :value="r.value">{{ r.label }}</option>
+            </select>
+            <span v-else style="padding:9px 0;color:var(--text-secondary);font-size:14px;">{{ roleLabel(form.roleType) }}</span>
+          </div>
+
+          <!-- 所属租户：超管可选全部；实施管理员只能使用自己所属租户 -->
+          <div class="form-item" v-if="!showEdit && auth.canManageAdmins && form.roleType !== 'employee'">
+            <label>所属租户</label>
             <select v-if="auth.isSuperAdmin" v-model="form.tenantId" class="form-input">
               <option value="">-- 不分配 --</option>
               <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}</option>
             </select>
-            <span v-else style="padding:9px 0;color:var(--text-secondary);font-size:14px;">{{ tenantNames[form.tenantId] || '未分配' }}</span>
+            <span v-else style="padding:9px 0;color:var(--text-secondary);font-size:14px;">
+              {{ ownTenantName }}
+            </span>
           </div>
-          <div class="form-item" v-if="!showEdit && form.tenantId && auth.isSuperAdmin">
-            <label>上级用户</label>
-            <select v-model="form.parentId" class="form-input">
-              <option value="">-- 无上级 --</option>
-              <option v-for="u in parentCandidates" :key="u.id" :value="u.id">{{ u.realname || u.username }} ({{ u.username }})</option>
+
+          <!-- 上级账号：保留上下级链，按角色限制可选范围（superadmin 无上级） -->
+          <div class="form-item" v-if="form.roleType && form.roleType !== 'superadmin'">
+            <label>所属上级</label>
+            <select v-if="parentOptions.length" v-model="form.parentId" class="form-input" :required="form.roleType === 'employee'">
+              <option value="" :disabled="form.roleType === 'employee'">请选择上级</option>
+              <option v-for="p in parentOptions" :key="p.id" :value="p.id">{{ p.realname || p.username }} ({{ p.username }})</option>
             </select>
+            <span v-else style="padding:9px 0;color:var(--text-secondary);font-size:14px;">
+              {{ auth.user?.realname || auth.user?.username }}（自己）
+            </span>
           </div>
-          <div class="form-item" v-if="!showEdit && form.tenantId && !auth.isSuperAdmin">
-            <label>上级用户</label>
-            <span style="padding:9px 0;color:var(--text-muted);font-size:14px;">{{ auth.user?.realname || auth.user?.username }}（自己）</span>
-          </div>
+          <p v-if="!showEdit && form.roleType === 'employee'" class="form-hint">每个管理员名下最多 5 个员工账号</p>
+
           <div class="modal-actions">
             <button type="button" @click="closeModal" class="btn-secondary">取消</button>
             <button type="submit" :disabled="saving" class="btn-primary">{{ saving ? '保存中...' : '保存' }}</button>
@@ -155,114 +182,183 @@ import api from '../api'
 import { passwordStrengthError } from '../utils/password'
 
 const auth = useAuthStore()
-const users = ref([]); const allUsers = ref([]); const loading = ref(false); const error = ref('')
+const users = ref([]); const loading = ref(false); const error = ref('')
+const viewMode = ref('list')
 
-// ===== 组织架构 =====
-const showTree = ref(false)
-const flatTree = ref([])
-const loadingTree = ref(false)
+const ALL_ROLE_OPTIONS = [
+  { value: 'superadmin', label: '超管' },
+  { value: 'operateadmin', label: '实施管理员' },
+  { value: 'admin', label: '管理员' },
+  { value: 'employee', label: '员工' },
+]
+const ROLE_LABELS = { superadmin: '超管', operateadmin: '实施管理员', admin: '管理员', employee: '员工' }
+function roleLabel(role) { return ROLE_LABELS[role] || role || '员工' }
+function roleClass(role) { return role === 'employee' ? 'tag-fail' : 'tag-ok' }
 
-async function toggleTree() {
-  showTree.value = !showTree.value
-  if (showTree.value && !flatTree.value.length) await loadTree()
-}
-
-async function loadTree() {
-  if (!auth.user?.id) return
-  loadingTree.value = true
-  try {
-    const [meRes, userRes, allExtRes] = await Promise.all([
-      api.get(`/iot/admin/device/user/extension/${auth.user.id}`),
-      api.get('/sys/user/list?pageNo=1&pageSize=500'),
-      api.get('/iot/admin/device/user/extension/all')
-    ])
-    const users2 = userRes.data.result?.records || []
-    const rawExts = allExtRes.data.result || []
-    const userMap = {}; users2.forEach(u => { userMap[u.id] = { name: u.realname || u.username, username: u.username } })
-
-    const superAdmin = rawExts.find(e => (e.roleType || e.role_type) === 'superadmin')
-    const rootId = superAdmin ? (superAdmin.userId || superAdmin.user_id) : auth.user.id
-
-    const extMap = {}
-    rawExts.forEach(e => { extMap[e.userId || e.user_id] = { ...e, userId: e.userId || e.user_id, parentId: e.parentId || e.parent_id, roleType: e.roleType || e.role_type } })
-    for (const u of users2) {
-      if (!extMap[u.id]) extMap[u.id] = { userId: u.id, parentId: rootId, roleType: 'employee' }
-    }
-    const allExts = Object.values(extMap)
-    const needParent = new Set(allExts.map(e => e.parentId).filter(Boolean))
-    for (const pid of needParent) {
-      if (!extMap[pid]) extMap[pid] = { userId: pid, parentId: rootId, roleType: 'employee' }
-    }
-    const extensions = Object.values(extMap)
-
-    function childrenOf(parentId) {
-      return extensions
-        .filter(e => String(e.parentId || '') === String(parentId))
-        .map(e => ({
-          userId: e.userId,
-          username: (userMap[e.userId] || {}).name || e.userId,
-          roleType: e.roleType || 'employee',
-          isMe: e.userId === auth.user.id,
-          children: childrenOf(e.userId)
-        }))
-    }
-
-    const rootU = userMap[rootId]
-    const fullTree = { userId: rootId, username: rootU ? rootU.name : rootId, roleType: 'superadmin', isMe: rootId === auth.user.id, children: childrenOf(rootId) }
-
-    const isSuperAdmin = auth.user.id === rootId
-    let visibleIds = null
-    if (!isSuperAdmin) {
-      // 往上只显示直接上级一级
-      const ancestorIds = new Set()
-      ancestorIds.add(auth.user.id)
-      const me = extMap[auth.user.id]
-      if (me && me.parentId) {
-        ancestorIds.add(me.parentId)
-      }
-      // 往下显示所有下级
-      const descendantIds = new Set()
-      function collectDescendants(node) { descendantIds.add(node.userId); if (node.children) node.children.forEach(collectDescendants) }
-      function findAndCollect(tree, targetId) {
-        if (tree.userId === targetId) { tree.children.forEach(collectDescendants); return true }
-        if (tree.children) { for (const c of tree.children) { if (findAndCollect(c, targetId)) return true } }
-        return false
-      }
-      findAndCollect(fullTree, auth.user.id)
-      visibleIds = new Set([...ancestorIds, ...descendantIds])
-    }
-
-    const flat = []
-    function flatten(node, level) {
-      if (!visibleIds || visibleIds.has(node.userId)) {
-        flat.push({ userId: node.userId, username: node.username, roleType: node.roleType, isMe: node.isMe, level })
-      }
-      if (node.children) {
-        for (const c of node.children) {
-          flatten(c, level + 1)
-        }
-      }
-    }
-    flatten(fullTree, 0)
-    flatTree.value = flat
-  } catch (e) { console.error(e) }
-  loadingTree.value = false
-}
 const showAdd = ref(false); const showEdit = ref(null); const deleteTarget = ref(null)
 const form = ref({}); const saving = ref(false); const saveMsg = ref(''); const saveOk = ref(false)
-const tenants = ref([]); const tenantNames = ref({}); const deviceCounts = ref({})
-const userExtensions = ref({}); const myTenantId = ref(null)
+const tenants = ref([]); const tenantNames = ref({})
+// 非超管只能使用自己所属的租户（租户列表已按权限过滤）
+const ownTenantName = computed(() => tenants.value[0]?.name || '未分配租户')
+const deviceCounts = ref({})
 
-// 上级候选人：同一租户下的其他用户（仅超管可选，非超管固定为自己）
-const parentCandidates = computed(() => {
-  const tid = form.value.tenantId
-  const selfId = showEdit.value?.id || ''
-  if (!tid) return []
-  if (auth.isSuperAdmin) {
-    return allUsers.value.filter(u => u.id !== selfId && String(u.relTenantIds) === String(tid))
-  }
-  return [] // 非超管不显示上级选择器
+// 当前操作者可创建的角色范围
+const addRoleOptions = computed(() => {
+  if (auth.isSuperAdmin) return ALL_ROLE_OPTIONS
+  if (auth.isOperateAdmin) return ALL_ROLE_OPTIONS.filter(r => ['admin', 'employee'].includes(r.value))
+  if (auth.role === 'admin') return ALL_ROLE_OPTIONS.filter(r => r.value === 'employee')
+  return []
 })
+
+// 编辑时可调整的角色范围（仅 superadmin / operateadmin；不能改自己）
+const editRoleOptions = computed(() => {
+  const target = showEdit.value
+  if (!target || !auth.canManageRoles || target.id === auth.user?.id) return []
+  if (auth.isSuperAdmin) return ALL_ROLE_OPTIONS
+  if (auth.isOperateAdmin && ['admin', 'employee'].includes(target.roleType)) {
+    return ALL_ROLE_OPTIONS.filter(r => ['admin', 'employee'].includes(r.value))
+  }
+  return []
+})
+
+const formRoleOptions = computed(() => showEdit.value ? editRoleOptions.value : addRoleOptions.value)
+
+// 判断用户是否位于某账号的下级链中
+function isUnder(u, ancestorId) {
+  const seen = new Set()
+  let cur = u
+  while (cur && cur.parentId && !seen.has(cur.parentId)) {
+    if (cur.parentId === ancestorId) return true
+    seen.add(cur.parentId)
+    cur = users.value.find(x => x.id === cur.parentId)
+  }
+  return false
+}
+
+// 账号从属关系树（扁平化输出，含层级缩进）
+const orgTreeFlat = computed(() => {
+  const map = new Map()
+  for (const u of users.value) {
+    map.set(u.id, { ...u, children: [] })
+  }
+  // 非超管仅能拿到「自己 + 下级」，若自己不在结果里则补上作为树根
+  if (auth.user?.id && !map.has(auth.user.id)) {
+    map.set(auth.user.id, {
+      id: auth.user.id,
+      username: auth.user.username,
+      realname: auth.user.realname || '',
+      roleType: auth.role || 'employee',
+      parentId: null,
+      children: [],
+    })
+  }
+  // 上级不在可见列表时补占位节点，保证树连通（当前登录账号的上级不可见时不补占位，直接作为树根）
+  for (const node of [...map.values()]) {
+    if (
+      node.parentId &&
+      !map.has(node.parentId) &&
+      node.parentId !== node.id &&
+      node.id !== auth.user?.id
+    ) {
+      map.set(node.parentId, {
+        id: node.parentId,
+        username: node.parentId,
+        realname: '',
+        roleType: '',
+        parentId: null,
+        placeholder: true,
+        children: [],
+      })
+    }
+  }
+  const roots = []
+  for (const node of map.values()) {
+    if (node.parentId && node.parentId !== node.id && map.has(node.parentId)) {
+      map.get(node.parentId).children.push(node)
+    } else {
+      roots.push(node)
+    }
+  }
+  // 角色高到低、同角色按账号名排序
+  const rank = { superadmin: 4, operateadmin: 3, admin: 2, employee: 1 }
+  const sortNodes = (arr) => {
+    arr.sort((a, b) => (rank[b.roleType] || 0) - (rank[a.roleType] || 0) || String(a.username).localeCompare(String(b.username)))
+    arr.forEach(n => sortNodes(n.children))
+  }
+  sortNodes(roots)
+
+  const flat = []
+  const visited = new Set()
+  const walk = (node, level) => {
+    if (visited.has(node.id)) return
+    visited.add(node.id)
+    flat.push({ ...node, level })
+    for (const c of node.children || []) walk(c, level + 1)
+  }
+  roots.forEach(r => walk(r, 0))
+  // 异常数据（成环等）兜底输出
+  for (const node of map.values()) {
+    if (!visited.has(node.id)) walk(node, 0)
+  }
+  return flat
+})
+
+// 按待选角色列出合法上级账号
+const parentOptions = computed(() => {
+  const role = form.value.roleType
+  const selfId = auth.user?.id
+  const targetId = showEdit.value?.id
+  const parentRolesMap = {
+    employee: ['admin'],
+    admin: ['admin', 'operateadmin', 'superadmin'],
+    operateadmin: ['operateadmin', 'superadmin'],
+  }
+  const parentRoles = parentRolesMap[role]
+  if (!parentRoles) return []
+
+  // 管理员创建/编辑员工：上级只能是自己
+  if (auth.role === 'admin') return []
+
+  let list = users.value.filter(u => parentRoles.includes(u.roleType) && u.id !== targetId)
+  // 编辑时不能把账号挂到自己或自己的下级下（防环）
+  if (targetId) list = list.filter(u => !isUnder(u, targetId))
+  if (auth.isOperateAdmin && !auth.isSuperAdmin) {
+    // 实施管理员只能选择自己或自己链内的账号作为上级
+    list = list.filter(u => u.id === selfId || isUnder(u, selfId))
+  }
+  // 补上当前操作者自己（如超管账号不在列表或无上级）
+  if (selfId && !list.some(u => u.id === selfId) && parentRoles.includes(auth.role)) {
+    list = [{ id: selfId, username: auth.user?.username, realname: auth.user?.realname, roleType: auth.role }, ...list]
+  }
+  // 编辑时保留当前上级，避免下拉无值
+  const curId = showEdit.value?.parentId
+  if (curId && !list.some(u => u.id === curId)) {
+    const p = users.value.find(u => u.id === curId)
+    if (p) list.push(p)
+  }
+  return list
+})
+
+function onRoleChange() {
+  const role = form.value.roleType
+  if (role === 'superadmin') {
+    form.value.parentId = ''
+    return
+  }
+  const opts = parentOptions.value
+  if (!opts.some(p => p.id === form.value.parentId)) {
+    const mine = opts.find(p => p.id === auth.user?.id)
+    form.value.parentId = mine ? mine.id : (opts[0]?.id || '')
+  }
+}
+
+function canManageRow(u) {
+  if (u.id === auth.user?.id) return false
+  if (auth.isSuperAdmin) return true
+  if (auth.isOperateAdmin) return ['admin', 'employee'].includes(u.roleType)
+  if (auth.role === 'admin') return u.roleType === 'employee' && u.parentId === auth.user?.id
+  return false
+}
 
 const resetPwdTarget = ref(null)
 const resetNewPwd = ref(''); const resetConfirmPwd = ref('')
@@ -276,37 +372,11 @@ const bindMsg = ref(''); const bindOk = ref(false)
 async function fetchUsers() {
   loading.value = true; error.value = ''
   try {
-    const [userRes, tenantRes, allExtRes] = await Promise.all([
-      api.get('/sys/user/list?pageNo=1&pageSize=200'),
-      api.get('/sys/tenant/list?pageNo=1&pageSize=200'),
-      api.get('/iot/admin/device/user/extension/all')
+    const [userRes, tenantRes] = await Promise.all([
+      api.get('/sys/user/list?pageNo=1&pageSize=500'),
+      api.get('/sys/tenant/list?pageNo=1&pageSize=500'),
     ])
-    const rawUsers = userRes.data.result?.records || []
-    const extensions = allExtRes.data.result || []
-    allUsers.value = rawUsers
-
-    // 记录当前管理员的租户ID（非超管默认只能分配到自己租户）
-    const me = rawUsers.find(u => u.id === auth.user?.id)
-    if (me && me.relTenantIds) myTenantId.value = Number(me.relTenantIds)
-
-    // 非超管：只显示自己的下级
-    if (!auth.isSuperAdmin) {
-      const myId = auth.user?.id
-      const descendantIds = new Set()
-      function collectDescendants(parentId, exts) {
-        for (const e of exts) {
-          if ((e.parentId || e.parent_id) === parentId) {
-            const uid = e.userId || e.user_id
-            descendantIds.add(uid)
-            collectDescendants(uid, exts)
-          }
-        }
-      }
-      collectDescendants(myId, extensions)
-      users.value = rawUsers.filter(u => descendantIds.has(u.id))
-    } else {
-      users.value = rawUsers
-    }
+    users.value = userRes.data.result?.records || []
 
     if (tenantRes.data.success || tenantRes.data.code === 0) {
       tenants.value = tenantRes.data.result?.records || []
@@ -314,32 +384,34 @@ async function fetchUsers() {
       tenants.value.forEach(t => { map[t.id] = t.name })
       tenantNames.value = map
     }
-    // 统计设备数 + 加载角色扩展
-    const counts = {}; const exts = {}
-    for (const u of users.value) {
+
+    // 统计设备数（并行请求）
+    const counts = {}
+    await Promise.all(users.value.map(async u => {
       try {
         const r = await api.get(`/iot/admin/device/userDeviceIds/${u.id}`)
         counts[u.id] = (r.data.result || []).length
       } catch (e) { counts[u.id] = 0 }
-      try {
-        const e = await api.get(`/iot/admin/device/user/extension/${u.id}`)
-        if (e.data.success) exts[u.id] = e.data.result
-      } catch (e) {}
-    }
+    }))
     deviceCounts.value = counts
-    userExtensions.value = exts
   } catch (e) { error.value = '加载失败' }
   loading.value = false
 }
 
 function openAdd() {
-  form.value = {}
-  if (!auth.isSuperAdmin) {
-    form.value.tenantId = myTenantId.value  // 管理员默认自己租户，不可改
-    form.value.parentId = auth.user?.id
+  const defaultRole = addRoleOptions.value.some(r => r.value === 'employee') ? 'employee' : (addRoleOptions.value[0]?.value || 'employee')
+  const selfId = auth.user?.id || ''
+  form.value = {
+    username: '',
+    password: '',
+    realname: '',
+    roleType: defaultRole,
+    parentId: defaultRole === 'superadmin' ? '' : (defaultRole === 'employee' && auth.canManageAdmins ? '' : selfId),
+    tenantId: auth.isSuperAdmin ? '' : (tenants.value[0]?.id || ''),
   }
-  showAdd.value = true; showEdit.value = null; saveMsg.value = ''
+  showAdd.value = true; showEdit.value = null; saveMsg.value = ''; saveOk.value = false
 }
+
 function confirmDelete(u) { deleteTarget.value = u }
 
 function openResetPwd(u) {
@@ -378,99 +450,115 @@ async function doDelete() {
     const uid = deleteTarget.value.id
     const res = await api.delete('/sys/user/delete', { params: { id: uid } })
     if (res.data.success || res.data.code === 0) {
-      // 清理该用户的设备绑定和扩展数据
       try { await api.post(`/iot/admin/device/cleanUserBindings/${uid}`) } catch (e) {}
-      try { await api.post(`/iot/admin/device/user/extension/delete/${uid}`) } catch (e) {}
       deleteTarget.value = null; fetchUsers()
     } else alert(res.data.message || '删除失败')
-  } catch (e) { alert('删除失败') }
+  } catch (e) { alert(e.response?.data?.detail || e.response?.data?.message || '删除失败') }
   saving.value = false
 }
+
+function isOk(res) { return res.data.success || res.data.code === 0 || res.data.code === 200 }
 
 async function handleSave() {
   saving.value = true; saveMsg.value = ''; saveOk.value = false
   try {
     if (showEdit.value) {
-      // 编辑模式：仅支持重置下级用户密码，姓名/租户/上级不可改
+      const target = showEdit.value
+      const id = target.id
+      const editPayload = {}
+      if (form.value.realname !== (target.realname || '')) editPayload.realname = form.value.realname
       if (form.value.password) {
         const pwdErr = passwordStrengthError(form.value.password)
         if (pwdErr) { saveMsg.value = pwdErr; saving.value = false; return }
-        const res = await api.put('/sys/user/edit', { password: form.value.password }, { params: { id: form.value.id } })
-        if (!(res.data.success || res.data.code === 0)) {
-          saveMsg.value = res.data.message || '保存失败'; saving.value = false; return
+        editPayload.password = form.value.password
+      }
+      if (Object.keys(editPayload).length) {
+        const res = await api.put('/sys/user/edit', editPayload, { params: { id } })
+        if (!isOk(res)) { saveMsg.value = res.data.message || '保存失败'; saving.value = false; return }
+      }
+      // 角色/上级调整（仅 superadmin / operateadmin）
+      if (editRoleOptions.value.length) {
+        const newRole = form.value.roleType
+        const newParent = newRole === 'superadmin'
+          ? null
+          : (form.value.parentId || (target.parentId || null))
+        const roleChanged = newRole !== target.roleType || (newParent || null) !== (target.parentId || null)
+        if (roleChanged) {
+          if (newRole === 'employee' && !newParent) {
+            saveMsg.value = '请选择上级'; saving.value = false; return
+          }
+          const r2 = await api.post('/iot/admin/device/user/extension', {
+            userId: id, roleType: newRole, parentId: newParent,
+          })
+          if (!isOk(r2)) { saveMsg.value = r2.data.message || '角色保存失败'; saving.value = false; return }
         }
       }
       saveMsg.value = '保存成功'; saveOk.value = true
       setTimeout(() => { closeModal(); fetchUsers() }, 500)
     } else {
-      // 新增模式（仅管理员）
-      const username = form.value.username
-      const tid = form.value.tenantId
-      const pid = form.value.parentId
+      // 新增：一次性提交角色与上级
+      const roleType = form.value.roleType
       const pwdErr = passwordStrengthError(form.value.password)
       if (pwdErr) { saveMsg.value = pwdErr; saving.value = false; return }
-      const res = await api.post('/sys/user/add', form.value)
-      if (!(res.data.success || res.data.code === 0)) {
-        saveMsg.value = res.data.message || '保存失败'; saving.value = false; return
+      let parentId = null
+      if (roleType === 'employee') {
+        parentId = auth.canManageAdmins ? form.value.parentId : auth.user?.id
+        if (!parentId) { saveMsg.value = '请选择上级'; saving.value = false; return }
+      } else if (roleType !== 'superadmin') {
+        parentId = form.value.parentId || auth.user?.id || null
       }
-
-      // 2. 分配租户
-      if (tid) {
-        const r2 = await api.post('/iot/admin/device/user/assignTenant', { username, tenantId: Number(tid) })
-        if (!r2.data.success) { saveMsg.value = '租户分配失败: ' + r2.data.message; saving.value = false; return }
+      const payload = {
+        username: form.value.username,
+        password: form.value.password,
+        realname: form.value.realname || '',
+        roleType,
+        parentId,
+        tenantId: roleType === 'employee' ? null : (form.value.tenantId ? Number(form.value.tenantId) : null),
       }
-
-      // 3. 确定用户ID（新增时需要从列表反查）
-      let targetId = ''
-      const uRes = await api.get('/sys/user/list?pageNo=1&pageSize=500')
-      const found = (uRes.data.result?.records || []).find(u => u.username === username)
-      targetId = found?.id || ''
-      if (!targetId) { saveMsg.value = '无法获取用户ID'; saving.value = false; return }
-
-      // 4. 保存角色/上级
-      if (pid || tid) {
-        const roleType = pid ? 'employee' : 'admin'
-        const r4 = await api.post('/iot/admin/device/user/extension', { userId: targetId, parentId: pid || null, roleType })
-        if (!r4.data.success) { saveMsg.value = '角色保存失败: ' + r4.data.message; saving.value = false; return }
-      }
-
+      const res = await api.post('/sys/user/add', payload)
+      if (!isOk(res)) { saveMsg.value = res.data.message || '保存失败'; saving.value = false; return }
       saveMsg.value = '保存成功'; saveOk.value = true
       setTimeout(() => { closeModal(); fetchUsers() }, 500)
     }
   } catch (e) {
-    saveMsg.value = e.response?.data?.message || e.message || '网络错误'
+    saveMsg.value = e.response?.data?.detail || e.response?.data?.message || e.message || '网络错误'
   }
   saving.value = false
 }
 
 function editUser(u) {
-  const ext = userExtensions.value[u.id] || {}
   form.value = {
-    ...u,
+    id: u.id,
+    username: u.username,
+    realname: u.realname || '',
+    password: '',
+    roleType: u.roleType,
+    parentId: u.parentId || '',
     tenantId: u.relTenantIds ? Number(u.relTenantIds) : '',
-    parentId: ext.parentId || ''
   }
-  showEdit.value = u; showAdd.value = false; saveMsg.value = ''
+  showEdit.value = u; showAdd.value = false; saveMsg.value = ''; saveOk.value = false
 }
 
 function closeModal() { showAdd.value = false; showEdit.value = null; form.value = {}; saveMsg.value = '' }
-function roleLabel(u) { const e = userExtensions.value[u.id]; if (!e) return '员工'; return e.roleType === 'superadmin' ? '超管' : e.roleType === 'admin' ? '管理员' : '员工' }
-function roleClass(u) { const e = userExtensions.value[u.id]; if (!e) return 'tag-fail'; return e.roleType === 'superadmin' ? 'tag-ok' : e.roleType === 'admin' ? 'tag-ok' : 'tag-fail' }
-function parentName(u) { const e = userExtensions.value[u.id]; if (!e || !e.parent_id) return '-'; const p = users.value.find(x => x.id === e.parent_id); return p ? (p.realname || p.username) : e.parent_id }
+function parentName(u) {
+  if (!u.parentId) return '-'
+  if (u.parentId === auth.user?.id) return auth.user?.realname || auth.user?.username
+  const p = users.value.find(x => x.id === u.parentId)
+  return p ? (p.realname || p.username) : '-'
+}
 
 // ========== 设备绑定 ==========
 async function manageDevices(u) {
   bindUser.value = u; loadingDevices.value = true; bindMsg.value = ''; selectedDeviceIds.value = []
   try {
-    // 操作者(我)的设备池 vs 目标用户已有的绑定
     const [myIdsRes, targetIdsRes, listRes, bindingsRes] = await Promise.all([
       api.get('/iot/admin/device/myDeviceIds', { params: { username: auth.user?.username, targetUsername: u.username } }),
       api.get(`/iot/admin/device/userDeviceIds/${u.id}`),
       api.get('/iot/admin/device/list?pageNo=1&pageSize=500'),
       api.get('/iot/admin/device/allBindings')
     ])
-    const myPool = new Set(myIdsRes.data.result || [])       // 我能分配的设备
-    const targetBound = new Set(targetIdsRes.data.result || []) // 目标已有绑定
+    const myPool = new Set(myIdsRes.data.result || [])
+    const targetBound = new Set(targetIdsRes.data.result || [])
     const all = listRes.data.result?.records || []
     const bindingMap = {}
     ;(bindingsRes.data.result || []).forEach(b => {
@@ -478,7 +566,6 @@ async function manageDevices(u) {
       if (!bindingMap[did]) bindingMap[did] = []
       bindingMap[did].push(b.realname || b.username)
     })
-    // 只显示我的设备池中的设备
     const visible = all.filter(d => myPool.has(d.id))
     allDevices.value = visible.map(d => ({ ...d, _bound: targetBound.has(d.id), _boundUsers: bindingMap[d.id] || [] }))
     selectedDeviceIds.value = visible.filter(d => targetBound.has(d.id)).map(d => d.id)
@@ -498,21 +585,18 @@ async function saveDeviceBinding() {
     const toBind = [...selected].filter(id => !currentBound.has(id))
 
     for (const deviceId of toUnbind) {
-      await api.post('/iot/admin/device/unbindUser', { deviceId, userId: bindUser.value.id })
+      await api.post('/iot/admin/device/unbindUser', { deviceId, userId: uid })
     }
     for (const deviceId of toBind) {
-      await api.post('/iot/admin/device/bindUser', { deviceId, userId: bindUser.value.id })
+      await api.post('/iot/admin/device/bindUser', { deviceId, userId: uid })
     }
 
-    bindMsg.value = `完成：绑定 ${toBind.length} 台，解绑 ${toUnbind.length} 台`
-    bindOk.value = true
-    // 刷新设备数
-    const r2 = await api.get('/iot/admin/device/allBindings')
-    const uid2 = bindUser.value.id
-    deviceCounts.value = { ...deviceCounts.value, [uid2]: (r2.data.result || []).filter(b => (b.user_id || b.userId) === uid2).length }
-    await manageDevices(bindUser.value)
+    // 保存成功：关闭弹窗并刷新用户列表与设备数
+    bindUser.value = null
+    bindMsg.value = ''
+    await fetchUsers()
   } catch (e) {
-    bindMsg.value = '保存失败: ' + (e.message || '网络错误')
+    bindMsg.value = '保存失败: ' + (e.response?.data?.detail || e.message || '网络错误')
     bindOk.value = false
   }
   savingBind.value = false
@@ -520,25 +604,23 @@ async function saveDeviceBinding() {
 
 onMounted(fetchUsers)
 </script>
-console.log('UserManagement loaded at', new Date().toISOString())
 
 <style scoped>
-.header-btns { display: flex; gap: 8px; align-items: center; }
-.view-toggle { display: flex; border: 1px solid var(--border-default); border-radius: 8px; overflow: hidden; }
-.view-toggle .toggle-btn {
-  padding: 7px 18px; border: none; background: rgba(148,163,184,0.14);
-  color: var(--text-primary); font-size: 13px; font-weight: 500;
-  cursor: pointer; transition: all 0.2s;
-}
-.view-toggle .toggle-btn:first-child { border-right: 1px solid var(--border-default); }
-.view-toggle .toggle-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
-.view-toggle .toggle-btn.active { background: var(--color-primary); color: #0f172a; font-weight: 600; }
-.tree-container { padding: 10px 0; }
-.tree-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
-.tree-connector { color: var(--text-muted); font-family: monospace; font-size: 14px; }
-.node-box { display: inline-flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--bg-hover); border: 1px solid var(--border-default); border-radius: 8px; }
-.root-box { background: rgba(96,199,243,0.06); border-color: rgba(96,199,243,0.18); }
-.node-name { font-size: 14px; font-weight: 600; color: var(--text-primary); }
-.node-role { font-size: 11px; padding: 2px 8px; border-radius: 8px; background: rgba(100,116,139,0.15); color: var(--text-muted); }
-.me-tag { font-size: 10px; color: var(--color-primary); font-weight: 400; margin-left: 2px; }
+.header-btns { display: flex; gap: 12px; align-items: center; }
+.view-tabs { display: inline-flex; padding: 3px; border-radius: 8px; background: var(--bg-hover); }
+.view-tab { padding: 6px 14px; border: none; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 13px; cursor: pointer; }
+.view-tab.active { background: var(--bg-card, #fff); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+.form-hint { margin: -4px 0 6px; font-size: 12px; color: var(--text-muted); }
+.tree-card { margin-bottom: 16px; }
+.tree-title { font-size: 15px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
+.org-tree { padding: 4px 0; }
+.tree-row { display: flex; align-items: center; gap: 6px; padding: 6px 0; font-size: 14px; }
+.tree-branch { color: var(--text-muted); font-family: monospace; }
+.tree-name { font-weight: 600; color: var(--text-primary); }
+.tree-account { color: var(--text-muted); font-size: 12px; }
+.tree-role { font-size: 11px; padding: 2px 8px; border-radius: 8px; background: var(--bg-hover); color: var(--text-secondary); }
+.tree-role-superadmin { background: var(--color-warning-bg); color: var(--color-warning-text); }
+.tree-role-operateadmin { background: rgba(139,92,246,0.14); color: #7c3aed; }
+.tree-role-admin { background: var(--color-info-bg); color: var(--color-primary); }
+.tree-me { font-size: 10px; color: var(--color-primary); }
 </style>
