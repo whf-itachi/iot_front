@@ -64,12 +64,6 @@ export const useAuthStore = defineStore('auth', () => {
       roleLoaded.value = true
       return true
     }
-    // 密码过期：code === 4001
-    if (res.data.code === 4001) {
-      const err = new Error(res.data.message || '密码已过期，请修改密码')
-      err.code = 'PWD_EXPIRED'
-      throw err
-    }
     throw new Error(res.data.message || '登录失败')
   }
 
