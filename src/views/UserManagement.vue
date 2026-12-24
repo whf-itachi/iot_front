@@ -272,6 +272,24 @@ function isUnder(u, ancestorId) {
   return false
 }
 
+// 账号链上的 admin 数量（含本人）
+function adminChainCount(u) {
+  let count = 0
+  const seen = new Set()
+  let cur = u
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id)
+    if (cur.roleType === 'admin') count++
+    cur = cur.parentId ? users.value.find(x => x.id === cur.parentId) : null
+  }
+  return count
+}
+
+// 名下是否存在 admin 账号（直接或间接）
+function hasAdminDescendant(userId) {
+  return users.value.some(u => u.id !== userId && u.roleType === 'admin' && isUnder(u, userId))
+}
+
 // 账号从属关系树（扁平化输出，含层级缩进）
 const orgTreeFlat = computed(() => {
   const map = new Map()
@@ -353,21 +371,50 @@ const parentOptions = computed(() => {
   const parentRoles = parentRolesMap[role]
   if (!parentRoles) return []
 
-  // 管理员调整名下账号时不改变所属上级：编辑时仅展示当前上级，新增员工默认自己
+  // 管理员在自己名下链内调整上级：候选范围为自己 + 自己名下的管理员账号（员工不能作为上级）
   if (auth.role === 'admin') {
-    const curId = showEdit.value?.parentId
-    if (!curId) return []
-    const p = users.value.find(u => u.id === curId)
-    if (p) return [p]
-    if (curId === selfId) {
-      return [{ id: selfId, username: auth.user?.username, realname: auth.user?.realname, roleType: auth.role }]
+    let list = users.value.filter(u =>
+      parentRoles.includes(u.roleType) &&
+      u.id !== targetId &&
+      (u.id === selfId || isUnder(u, selfId))
+    )
+    // 编辑时不能把账号挂到自己或自己的下级下（防环）
+    if (targetId) list = list.filter(u => !isUnder(u, targetId))
+    if (role === 'admin') {
+      const targetHasAdminDescendant = targetId ? hasAdminDescendant(targetId) : false
+      list = list.filter(p => {
+        if (p.roleType !== 'admin') return true
+        const below = targetHasAdminDescendant ? 1 : 0
+        return adminChainCount(p) + 1 + below <= 2
+      })
     }
-    return []
+    if (selfId && !list.some(u => u.id === selfId) && parentRoles.includes(auth.role)) {
+      const self = users.value.find(u => u.id === selfId) || {
+        id: selfId, username: auth.user?.username, realname: auth.user?.realname, roleType: auth.role,
+      }
+      list = [self, ...list]
+    }
+    // 编辑时保留当前上级，避免下拉无值
+    const curId = showEdit.value?.parentId
+    if (curId && !list.some(u => u.id === curId)) {
+      const p = users.value.find(u => u.id === curId)
+      if (p && p.id !== targetId && (p.id === selfId || isUnder(p, selfId))) list.push(p)
+    }
+    return list
   }
 
   let list = users.value.filter(u => parentRoles.includes(u.roleType) && u.id !== targetId)
   // 编辑时不能把账号挂到自己或自己的下级下（防环）
   if (targetId) list = list.filter(u => !isUnder(u, targetId))
+  if (role === 'admin') {
+    // 账号链中最多两个 admin：上级链已有 admin 数 + 当前账号 + 名下已有 admin 层级 <= 2
+    const targetHasAdminDescendant = targetId ? hasAdminDescendant(targetId) : false
+    list = list.filter(p => {
+      if (p.roleType !== 'admin') return true
+      const below = targetHasAdminDescendant ? 1 : 0
+      return adminChainCount(p) + 1 + below <= 2
+    })
+  }
   if (auth.isOperateAdmin && !auth.isSuperAdmin) {
     // 实施管理员只能选择自己或自己链内的账号作为上级
     list = list.filter(u => u.id === selfId || isUnder(u, selfId))
