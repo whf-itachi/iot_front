@@ -70,7 +70,7 @@
           <div class="form-item"><label>密码</label><input v-model="form.password" type="password" class="form-input" :required="!showEdit" :placeholder="showEdit ? '留空则不修改密码' : ''" /></div>
           <div class="form-item"><label>姓名</label><input v-model="form.realname" class="form-input" /></div>
 
-          <!-- 创建时指定角色；编辑时仅 superadmin/operateadmin 可调整 -->
+          <!-- 创建时指定角色；编辑时 superadmin/operateadmin/admin 可按权限调整 -->
           <div class="form-item">
             <label>角色</label>
             <select v-if="formRoleOptions.length" v-model="form.roleType" @change="onRoleChange" class="form-input">
@@ -78,6 +78,7 @@
             </select>
             <span v-else style="padding:9px 0;color:var(--text-secondary);font-size:14px;">{{ roleLabel(form.roleType) }}</span>
           </div>
+          <p v-if="showEdit && editEmployeeBlockedReason" class="form-hint form-hint-warn">{{ editEmployeeBlockedReason }}</p>
 
           <!-- 所属租户：超管可选全部；实施管理员只能使用自己所属租户 -->
           <div class="form-item" v-if="!showEdit && auth.canManageAdmins && form.roleType !== 'employee'">
@@ -212,15 +213,49 @@ const addRoleOptions = computed(() => {
   return []
 })
 
-// 编辑时可调整的角色范围（仅 superadmin / operateadmin；不能改自己）
+// 是否有下级账号（含员工与下级管理员）
+function hasAnyChild(userId) {
+  return users.value.some(u => u.parentId === userId)
+}
+
+// 严格限制：名下有员工/下级账号的管理员不能设置为员工
+function filterEmployeeIfHasChildren(options, target) {
+  if (target?.roleType === 'admin' && hasAnyChild(target.id)) {
+    return options.filter(r => r.value !== 'employee')
+  }
+  return options
+}
+
+// 编辑时可调整的角色范围（superadmin 全部；operateadmin / admin 仅 admin/employee；不能改自己）
 const editRoleOptions = computed(() => {
   const target = showEdit.value
-  if (!target || !auth.canManageRoles || target.id === auth.user?.id) return []
-  if (auth.isSuperAdmin) return ALL_ROLE_OPTIONS
+  if (!target || target.id === auth.user?.id) return []
+  if (auth.isSuperAdmin) return filterEmployeeIfHasChildren(ALL_ROLE_OPTIONS, target)
   if (auth.isOperateAdmin && ['admin', 'employee'].includes(target.roleType)) {
-    return ALL_ROLE_OPTIONS.filter(r => ['admin', 'employee'].includes(r.value))
+    return filterEmployeeIfHasChildren(
+      ALL_ROLE_OPTIONS.filter(r => ['admin', 'employee'].includes(r.value)),
+      target,
+    )
+  }
+  if (auth.role === 'admin') {
+    if (!['employee', 'admin'].includes(target.roleType)) return []
+    if (!isUnder(target, auth.user?.id)) return []
+    return filterEmployeeIfHasChildren(
+      ALL_ROLE_OPTIONS.filter(r => ['admin', 'employee'].includes(r.value)),
+      target,
+    )
   }
   return []
+})
+
+// 名下有员工/下级账号的管理员降为员工时的提示
+const editEmployeeBlockedReason = computed(() => {
+  const target = showEdit.value
+  if (!target || target.roleType !== 'admin') return ''
+  const children = users.value.filter(u => u.parentId === target.id)
+  if (children.some(u => u.roleType === 'employee')) return '该管理员名下仍有员工账号，不能设置为员工'
+  if (children.length) return '该管理员名下仍有下级账号，不能设置为员工'
+  return ''
 })
 
 const formRoleOptions = computed(() => showEdit.value ? editRoleOptions.value : addRoleOptions.value)
@@ -318,8 +353,17 @@ const parentOptions = computed(() => {
   const parentRoles = parentRolesMap[role]
   if (!parentRoles) return []
 
-  // 管理员创建/编辑员工：上级只能是自己
-  if (auth.role === 'admin') return []
+  // 管理员调整名下账号时不改变所属上级：编辑时仅展示当前上级，新增员工默认自己
+  if (auth.role === 'admin') {
+    const curId = showEdit.value?.parentId
+    if (!curId) return []
+    const p = users.value.find(u => u.id === curId)
+    if (p) return [p]
+    if (curId === selfId) {
+      return [{ id: selfId, username: auth.user?.username, realname: auth.user?.realname, roleType: auth.role }]
+    }
+    return []
+  }
 
   let list = users.value.filter(u => parentRoles.includes(u.roleType) && u.id !== targetId)
   // 编辑时不能把账号挂到自己或自己的下级下（防环）
@@ -358,7 +402,7 @@ function canManageRow(u) {
   if (u.id === auth.user?.id) return false
   if (auth.isSuperAdmin) return true
   if (auth.isOperateAdmin) return ['admin', 'employee'].includes(u.roleType)
-  if (auth.role === 'admin') return u.roleType === 'employee' && u.parentId === auth.user?.id
+  if (auth.role === 'admin') return ['employee', 'admin'].includes(u.roleType) && isUnder(u, auth.user?.id)
   return false
 }
 
@@ -629,6 +673,7 @@ onMounted(fetchUsers)
 .view-tab { padding: 6px 14px; border: none; border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 13px; cursor: pointer; }
 .view-tab.active { background: var(--bg-card, #fff); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
 .form-hint { margin: -4px 0 6px; font-size: 12px; color: var(--text-muted); }
+.form-hint-warn { color: var(--color-warning-text, #b45309); }
 .tree-card { margin-bottom: 16px; }
 .tree-title { font-size: 15px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
 .org-tree { padding: 4px 0; }

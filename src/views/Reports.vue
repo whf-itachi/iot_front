@@ -88,7 +88,7 @@
           <div class="kpi-card"><div class="kpi-label">叶片总数</div><div class="kpi-value">{{ processing.total_blades }}</div><div class="kpi-unit">片</div></div>
           <div class="kpi-card"><div class="kpi-label">合格数</div><div class="kpi-value c-ok">{{ processing.qualified }}</div><div class="kpi-unit">片</div></div>
           <div class="kpi-card"><div class="kpi-label">合格率</div><div class="kpi-value">{{ pct(processing.qualification_rate) }}</div><div class="kpi-unit"></div></div>
-          <div class="kpi-card"><div class="kpi-label">报警次数</div><div class="kpi-value c-warn">{{ processing.alarm_count }}</div><div class="kpi-unit">次</div></div>
+          <div class="kpi-card"><div class="kpi-label">告警次数</div><div class="kpi-value c-warn">{{ processing.alarm_count }}</div><div class="kpi-unit">次</div></div>
           <div class="kpi-card"><div class="kpi-label">平均加工后平面度</div><div class="kpi-value">{{ num(processing.avg_after_flatness, 3) }}</div><div class="kpi-unit">mm</div></div>
           <div class="kpi-card"><div class="kpi-label">平均总时长</div><div class="kpi-value">{{ num(processing.avg_total_duration, 1) }}</div><div class="kpi-unit">Min</div></div>
         </div>
@@ -152,11 +152,11 @@
         </div>
       </div>
 
-      <!-- 报警频次 Top10 -->
+      <!-- 告警频次 Top10 -->
       <div v-else-if="activeTab === 'alarm'" class="report-body">
         <div class="chart-card">
           <div class="card-head">
-            <h3>报警频次 Top10</h3>
+            <h3>告警频次 Top10</h3>
           </div>
           <div ref="screenAlarmChartRef" class="chart-box"></div>
           <div class="alarm-meta">告警记录总数（非空）：{{ alarmTop.total_records }} 条 ｜ 不同故障类型：{{ alarmTop.distinct_faults }} 类</div>
@@ -190,7 +190,7 @@
             <div class="kpi-card"><div class="kpi-label">叶片总数</div><div class="kpi-value">{{ processing.total_blades }}</div><div class="kpi-unit">片</div></div>
             <div class="kpi-card"><div class="kpi-label">合格数</div><div class="kpi-value c-ok">{{ processing.qualified }}</div><div class="kpi-unit">片</div></div>
             <div class="kpi-card"><div class="kpi-label">合格率</div><div class="kpi-value">{{ pct(processing.qualification_rate) }}</div><div class="kpi-unit"></div></div>
-            <div class="kpi-card"><div class="kpi-label">报警次数</div><div class="kpi-value c-warn">{{ processing.alarm_count }}</div><div class="kpi-unit">次</div></div>
+            <div class="kpi-card"><div class="kpi-label">告警次数</div><div class="kpi-value c-warn">{{ processing.alarm_count }}</div><div class="kpi-unit">次</div></div>
             <div class="kpi-card"><div class="kpi-label">平均加工后平面度</div><div class="kpi-value">{{ num(processing.avg_after_flatness, 3) }}</div><div class="kpi-unit">mm</div></div>
             <div class="kpi-card"><div class="kpi-label">平均总时长</div><div class="kpi-value">{{ num(processing.avg_total_duration, 1) }}</div><div class="kpi-unit">Min</div></div>
           </div>
@@ -254,11 +254,11 @@
           </div>
         </section>
 
-        <!-- 四、报警Top10 -->
+        <!-- 四、告警Top10 -->
         <section class="pdf-section">
-          <h3 class="pdf-section-title">四、报警频次Top10分析报告</h3>
+          <h3 class="pdf-section-title">四、告警频次Top10分析报告</h3>
           <div class="chart-card">
-            <div class="card-head"><h3>报警频次 Top10</h3></div>
+            <div class="card-head"><h3>告警频次 Top10</h3></div>
             <div ref="alarmChartRef" class="chart-box"></div>
             <div class="alarm-meta">告警记录总数（非空）：{{ alarmTop.total_records }} 条 ｜ 不同故障类型：{{ alarmTop.distinct_faults }} 类</div>
           </div>
@@ -297,7 +297,7 @@ const tabs = [
   { key: 'processing', label: '加工统计' },
   { key: 'oee', label: 'OEE报告' },
   { key: 'model', label: '型号统计' },
-  { key: 'alarm', label: '报警Top10' },
+  { key: 'alarm', label: '告警Top10' },
 ]
 
 const filters = ref({ startTime: '', endTime: '', deviceName: '', plannedHours: 8, idealCycle: '' })
@@ -383,7 +383,7 @@ async function fetchAllReports() {
   if (m.status === 'fulfilled' && m.value.data?.success) modelRows.value = m.value.data.rows || []
   else failures.push('型号统计：' + getErrorMessage(m.status === 'rejected' ? m.reason : { message: m.value.data?.message }, '加载失败'))
   if (a.status === 'fulfilled' && a.value.data?.success) alarmTop.value = a.value.data
-  else failures.push('报警 Top10：' + getErrorMessage(a.status === 'rejected' ? a.reason : { message: a.value.data?.message }, '加载失败'))
+  else failures.push('告警 Top10：' + getErrorMessage(a.status === 'rejected' ? a.reason : { message: a.value.data?.message }, '加载失败'))
   loadFailed.value = failures.length === 4
   if (failures.length) {
     error.value = failures.join('；')
@@ -473,7 +473,7 @@ function buildOption(labels, seriesList, yName, light = false) {
   }
 }
 
-// 根据当前数据生成某类报表的 ECharts 配置（型号 / 报警），供屏幕与离屏导出复用
+// 根据当前数据生成某类报表的 ECharts 配置（型号 / 告警），供屏幕与离屏导出复用
 function chartOption(type, light = false) {
   const t = getChartTheme(light)
   if (type === 'model') {
@@ -503,7 +503,7 @@ const screenAlarmChart = useEChart(screenAlarmChartRef, () => chartOption('alarm
 const offlineModelChart = useEChart(modelChartRef, () => chartOption('model', true))
 const offlineAlarmChart = useEChart(alarmChartRef, () => chartOption('alarm', true))
 
-// 只渲染当前 tab 对应的屏幕图表（型号 / 报警 tab 才有图表）
+// 只渲染当前 tab 对应的屏幕图表（型号 / 告警 tab 才有图表）
 async function renderActiveChart() {
   if (activeTab.value === 'model') {
     screenAlarmChart.dispose()
